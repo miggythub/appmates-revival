@@ -27,3 +27,14 @@ android/build
 # Default developer dump file
 
 DUMP.txt
+
+# AppMATes Revival
+*.ipa
+*.apk
+*.idsig
+*.keystore
+/game/
+/cheats.txt
+appmates-android/bld/
+appmates-android/cls/
+touchHLE_log*.txt

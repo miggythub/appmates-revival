@@ -1,0 +1,2 @@
+#!/bin/sh
+exec clang --target=aarch64-linux-android24 --sysroot=${NDKROOT}/sr -isystem ${NDKROOT}/sr/include -B${NDKROOT}/sr/lib -L${NDKROOT}/sr/lib -fuse-ld=lld -rtlib=compiler-rt -unwindlib=none -resource-dir ${NDKROOT}/rd -fPIC -DANDROID -mno-outline-atomics -Wno-unused-command-line-argument "$@"

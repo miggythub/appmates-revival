@@ -1,0 +1,13 @@
+diff --git a/include/SDL_config_android.h b/include/SDL_config_android.h
+index d88c026..6ce28a1 100644
+--- a/include/SDL_config_android.h
++++ b/include/SDL_config_android.h
+@@ -144,8 +144,6 @@
+ 
+ /* Enable various audio drivers */
+ #define SDL_AUDIO_DRIVER_ANDROID    1
+-#define SDL_AUDIO_DRIVER_OPENSLES   1
+-#define SDL_AUDIO_DRIVER_AAUDIO     1
+ #define SDL_AUDIO_DRIVER_DUMMY  1
+ 
+ /* Enable various input drivers */
