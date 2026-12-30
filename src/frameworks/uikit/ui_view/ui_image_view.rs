@@ -38,6 +38,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     // Not sure if UIImageView does this unconditionally, or only for images
     // with alpha channels.
     () = msg![env; this setOpaque:false];
+    () = msg![env; this setUserInteractionEnabled:false];
     this
 }
 
@@ -58,6 +59,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let image: id = msg![env; coder decodeObjectForKey:key_ns_string];
 
     () = msg![env; this setImage:image];
+    () = msg![env; this setUserInteractionEnabled:false];
 
     this
 }
@@ -73,6 +75,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     // Not sure if UIImageView does this unconditionally, or only for images
     // with alpha channels.
     () = msg![env; this setOpaque:false];
+    () = msg![env; this setUserInteractionEnabled:false];
     this
 }
 

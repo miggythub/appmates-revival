@@ -28,6 +28,7 @@ use crate::Environment;
 struct NSKeyedArchiverHostObject {
     plist: Dictionary,
     encoded_data: id, // NSData *
+    target: id, // NSMutableData *
     current_key: Option<Uid>,
     /// map of id => Uid
     already_archived: HashMap<id, Uid>,
@@ -54,6 +55,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.alloc_object(this, Box::new(NSKeyedArchiverHostObject {
         plist,
         encoded_data: nil,
+        target: nil,
         current_key: None,
         already_archived
     }), &mut env.mem)
@@ -82,6 +84,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     encode_object_for_key(env, this, object, key);
 }
 
+- (id)initForWritingWithMutableData:(id)data {
+    retain(env, data);
+    env.objc.borrow_mut::<NSKeyedArchiverHostObject>(this).target = data;
+    this
+}
+- (())encodeFloat:(f32)val
+         forKey:(id)key {
+    let key = normalize_key(env, key);
+    let scope = get_value_to_encode_for_current_key(env, this);
+    scope.insert(key, Value::Real(val.into()));
+}
 - (())encodeInt:(i32)val
          forKey:(id)key {
     let key = normalize_key(env, key);
@@ -111,6 +124,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     let encoded_data: id = msg_class![env; NSData dataWithBytesNoCopy:guest_buffer length:len];
     env.objc.borrow_mut::<NSKeyedArchiverHostObject>(this).encoded_data = encoded_data;
     retain(env, encoded_data);
+    let target = env.objc.borrow::<NSKeyedArchiverHostObject>(this).target;
+    if target != nil {
+        () = msg![env; target appendData:encoded_data];
+    }
 }
 
 - (id)encodedData {
@@ -123,6 +140,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let NSKeyedArchiverHostObject { encoded_data, .. } = *env.objc.borrow::<NSKeyedArchiverHostObject>(this);
     release(env, encoded_data);
+    let target = env.objc.borrow::<NSKeyedArchiverHostObject>(this).target;
+    release(env, target);
     env.objc.dealloc_object(this, &mut env.mem);
 }
 

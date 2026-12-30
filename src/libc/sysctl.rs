@@ -242,7 +242,9 @@ where
     F: FnOnce(&mut Environment) -> (&'static str, SysInfoType),
 {
     assert!(newp.is_null());
-    assert_eq!(newlen, 0);
+    if newlen != 0 {
+        log!("Unsupported or unexpected value ({}:{}): newlen is not 0", file!(), line!());
+    }
 
     let (name_str, val) = name_lookup(env);
     let len: GuestUSize = match val {

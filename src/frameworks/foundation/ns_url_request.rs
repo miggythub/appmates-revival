@@ -84,7 +84,8 @@ pub const CLASSES: ClassExports = objc_classes! {
     );
 
     // Preserving old behaviour
-    if !env.options.network_access {
+    let is_file: bool = msg![env; url isFileURL];
+    if !env.options.network_access && !is_file {
         log_dbg!(
             "Network access is disabled, [(NSURLRequest *){:?} initWithURL:{} cachePolicy:{} timeoutInterval:{}] -> nil",
             this,
@@ -116,7 +117,8 @@ pub const CLASSES: ClassExports = objc_classes! {
     );
 
     // Preserving old behaviour
-    if !env.options.network_access {
+    let is_file: bool = msg![env; url isFileURL];
+    if !env.options.network_access && !is_file {
         log_dbg!(
             "Network access is disabled, [(NSURLRequest *){:?} initWithURL:{}] -> nil",
             this,

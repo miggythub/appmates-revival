@@ -93,6 +93,8 @@ impl std::fmt::Debug for Thread {
     }
 }
 
+static DUMP_CHECK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 /// The struct containing the entire emulator state. Methods are provided for
 /// execution and management of threads.
 pub struct Environment {
@@ -136,6 +138,91 @@ enum ThreadNextAction {
     ReturnToHost,
     /// Debug the current CPU error.
     DebugCpuError(cpu::CpuError),
+}
+
+/// Notices when the app has stopped responding and writes down what it was
+/// doing, so that a freeze leaves as good a trail as a crash.
+pub mod watchdog {
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+    pub static DUMP: AtomicBool = AtomicBool::new(false);
+    static EXITING: AtomicBool = AtomicBool::new(false);
+    /// End the process at once. The tidying-up a normal exit does can wait
+    /// forever for sound or graphics threads that are still busy.
+    pub fn leave(code: i32) -> ! {
+        extern "C" {
+            fn _exit(code: i32) -> !;
+        }
+        unsafe { _exit(code) }
+    }
+    /// The app has been told to finish. It gets a few seconds, no more.
+    pub fn exiting() {
+        EXITING.store(true, Relaxed);
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            log!("Took too long to finish, stopping.");
+            crate::environment::watchdog::leave(0);
+        });
+    }
+    /// Something went wrong. That no longer matters if the app is on its way
+    /// out: everything has been saved by then.
+    pub fn failed() {
+        if EXITING.load(Relaxed) {
+            log!("Failed while finishing, stopping.");
+            crate::environment::watchdog::leave(0);
+        }
+    }
+    static BEAT: AtomicU64 = AtomicU64::new(0);
+    static HOST: AtomicU64 = AtomicU64::new(0);
+    static STAGE: AtomicU32 = AtomicU32::new(0);
+    /// Remember which host function is running (0 for none).
+    #[inline(always)]
+    pub fn enter(pc: u32, lr: u32) {
+        HOST.store((u64::from(pc) << 32) | u64::from(lr), Relaxed);
+    }
+    /// How long ago (in ms) the main loop last came round.
+    pub fn since_beat() -> u64 {
+        now_ms().saturating_sub(LAST_BEAT.load(Relaxed))
+    }
+    static LAST_BEAT: AtomicU64 = AtomicU64::new(u64::MAX);
+    fn now_ms() -> u64 {
+        static T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        T0.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+    }
+    /// Mark a step within the main loop.
+    pub fn stage(n: u32) {
+        STAGE.store(n, Relaxed);
+    }
+    /// The main loop is alive.
+    pub fn beat() {
+        static START: std::sync::Once = std::sync::Once::new();
+        BEAT.fetch_add(1, Relaxed);
+        LAST_BEAT.store(now_ms(), Relaxed);
+        START.call_once(|| {
+            std::thread::spawn(|| {
+                let (mut last, mut quiet) = (0, 0);
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                    let now = BEAT.load(Relaxed);
+                    if now != last {
+                        if quiet >= 6 {
+                            log!("WATCHDOG: running again after {} s", quiet);
+                        }
+                        (last, quiet) = (now, 0);
+                        continue;
+                    }
+                    quiet += 1;
+                    if quiet == 6 || quiet == 9 || quiet == 20 {
+                        let h = HOST.load(Relaxed);
+                        log!(
+                            "WATCHDOG: no response for {} s. Stage {}, host function called at {:#x}, returning to {:#x}",
+                            quiet, STAGE.load(Relaxed), h >> 32, h & 0xffff_ffff
+                        );
+                        DUMP.store(true, Relaxed);
+                    }
+                }
+            });
+        });
+    }
 }
 
 /// If/what a thread is blocked by.
@@ -345,6 +432,11 @@ impl Environment {
             }
         }
 
+        if bundle.bundle_identifier().starts_with("com.disney.CarsAppMates") {
+            options.initial_orientation = window::DeviceOrientation::Portrait;
+            crate::gles::gles2::USE_ES2.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
         let device_family_override = options.device_family;
         let device_family_array = bundle.device_family_array();
         let device_family = match device_family_array.len() {
@@ -444,7 +536,14 @@ impl Environment {
         .map_err(|e| format!("Could not load executable: {e}"))?;
 
         let mut dylibs = Vec::new();
-        for dylib in &executable.dynamic_libraries {
+        let mut wanted = executable.dynamic_libraries.clone();
+        // On later iOS versions these functions live in libSystem.
+        for extra in ["/usr/lib/libgcc_s.1.dylib", "/usr/lib/libstdc++.6.dylib"] {
+            if !wanted.iter().any(|l| l == extra) {
+                wanted.push(extra.to_string());
+            }
+        }
+        for dylib in &wanted {
             // There are some Free Software libraries bundled with touchHLE and
             // exposed via the guest file system (see Fs::new()).
             let dylib_path = fs::GuestPath::new(dylib);
@@ -515,6 +614,10 @@ impl Environment {
 
         let mut dyld = dyld::Dyld::new();
         dyld.do_initial_linking(&bins, &mut mem, &mut objc);
+        if crate::gles::gles2::use_es2() {
+            crate::cheats::patch(&mut mem);
+            crate::cheats::fix(&mut mem);
+        }
 
         let cpu = cpu::Cpu::new(match options.direct_memory_access {
             true => Some(&mut mem),
@@ -635,6 +738,16 @@ impl Environment {
                         let envp = envp_ref_list.as_slice();
                         let apple = &[bin_path_apple_key.as_str()];
                         stack::prep_stack_for_start(&mut env.mem, &mut env.cpu, &argv, envp, apple);
+                    }
+
+                    // For new-style (LC_MAIN) entry points, main() is called directly.
+                    {
+                        let sp = env.cpu.regs()[Cpu::SP];
+                        let argc: u32 = env.mem.read(mem::Ptr::<u32, false>::from_bits(sp));
+                        let regs = env.cpu.regs_mut();
+                        regs[0] = argc;
+                        regs[1] = sp + 4;
+                        regs[2] = sp + 4 + 4 * (argc + 1);
                     }
 
                     // Manually call here, since running call_from_host pushes
@@ -987,7 +1100,7 @@ impl Environment {
         self.stack_trace_for_thread(self.current_thread);
     }
 
-    fn stack_trace_all(&self) {
+    pub fn stack_trace_all(&self) {
         echo_no_panic!(
             "Attempting to produce stack trace for current thread (#{}):",
             self.current_thread
@@ -1366,7 +1479,7 @@ impl Environment {
                 Err(e) => {
                     let Some(mut env) = panic_cell.take() else {
                         log_no_panic!("Did not recieve env from coroutine unwind, must abort!");
-                        std::process::exit(-1)
+                        crate::environment::watchdog::leave(-1)
                     };
                     if let Some(window) = env.window.as_mut() {
                         window.on_main_stack = true;
@@ -1390,7 +1503,7 @@ impl Environment {
                     // clean it up on drop.
                     let Some(thread) = env.threads.get_mut(env.current_thread) else {
                         log_no_panic!("Bad current_thread, must abort!");
-                        std::process::exit(-1)
+                        crate::environment::watchdog::leave(-1)
                     };
                     thread.host_context = Some(curr_host_context);
                     std::panic::resume_unwind(e);
@@ -1403,7 +1516,7 @@ impl Environment {
                 std::mem::drop(curr_host_context);
                 let Some(env) = panic_cell.take() else {
                     log_no_panic!("Did not get env back from coroutine after drop, must abort!");
-                    std::process::exit(-1);
+                    crate::environment::watchdog::leave(-1);
                 };
                 self = env;
                 let stack = self.threads[self.current_thread].stack.take().unwrap();
@@ -1447,6 +1560,14 @@ impl Environment {
                     self.gdb_server = Some(gdb_server);
                 }
 
+                if DUMP_CHECK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2000 == 0
+                    && std::env::var_os("TOUCHHLE_DUMP").is_some()
+                    && std::fs::remove_file("/tmp/thle_dump").is_ok()
+                {
+                    echo!("LIVE DUMP");
+                    self.stack_trace_all();
+                    echo!("LIVE DUMP END");
+                }
                 let next_thread = self.schedule_next_thread();
                 if next_thread != self.current_thread {
                     self.switch_thread(&mut old_context, next_thread);
@@ -1483,7 +1604,7 @@ impl Environment {
                             log_no_panic!(
                             "Did not recieve env from coroutine unwind during drop, must abort!"
                             );
-                            std::process::exit(-1)
+                            crate::environment::watchdog::leave(-1)
                         });
                         std::mem::drop(self);
                     };
@@ -1499,6 +1620,55 @@ impl Environment {
     ///
     /// Note that this might execute code from other threads while waiting for
     /// the app to return control on the original thread!
+    /// Run something that may call into the app, and if it fails, give up on
+    /// that one thing rather than the whole app: put the guest CPU back where
+    /// it was and carry on. Only used for apps this has been tried with.
+    pub fn guarded<T>(&mut self, what: &str, f: impl FnOnce(&mut Self) -> T) -> Option<T> {
+        if !crate::gles::gles2::use_es2() || self.gdb_server.is_some() {
+            return Some(f(self));
+        }
+        let regs = *self.cpu.regs();
+        let thread = self.current_thread;
+        let payload = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))) {
+            Ok(v) => return Some(v),
+            Err(payload) => payload,
+        };
+        let text = if let Some(s) = payload.downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            // Something else unwinding on purpose, e.g. a thread being dropped.
+            std::panic::resume_unwind(payload);
+        };
+        watchdog::failed();
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Give up only when it keeps failing over and over.
+        static WINDOW: std::sync::Mutex<Option<(Instant, u32)>> = std::sync::Mutex::new(None);
+        let burst = {
+            let mut w = WINDOW.lock().unwrap_or_else(|e| e.into_inner());
+            let (since, count) = w.get_or_insert((Instant::now(), 0));
+            if since.elapsed().as_secs() >= 10 {
+                *since = Instant::now();
+                *count = 0;
+            }
+            *count += 1;
+            *count
+        };
+        if burst >= 1000 || self.current_thread != thread {
+            std::panic::resume_unwind(payload);
+        }
+        echo!("RECOVERED #{} in {}: {}", n, what, text);
+        if n < 20 {
+            self.stack_trace_current();
+        }
+        *self.cpu.regs_mut() = regs;
+        self.cpu
+            .branch(GuestFunction::from_addr_with_thumb_bit(regs[cpu::Cpu::PC]));
+        Some(()).and(None)
+    }
+
     pub fn run_call(&mut self) {
         let old_thread = self.current_thread;
         self.run_inner();
@@ -1552,6 +1722,7 @@ impl Environment {
         }
 
         if self.gdb_server.is_none() {
+            watchdog::failed();
             panic!("Error during CPU execution: {error:?}");
         }
 
@@ -1608,7 +1779,18 @@ impl Environment {
                             svc_pc,
                             svc,
                         ) {
-                            f.call_from_guest(self);
+                            // (LR here is inside main() only for
+                            // UIApplicationMain, which must not be abandoned.)
+                            let lr = self.cpu.regs()[cpu::Cpu::LR] & !1;
+                            watchdog::enter(svc_pc, lr);
+                            if (0x644edc..0x6450dc).contains(&lr) {
+                                f.call_from_guest(self);
+                            } else if self.guarded("call", |env| f.call_from_guest(env)).is_none() {
+                                let regs = self.cpu.regs_mut();
+                                regs[0] = 0;
+                                regs[1] = 0;
+                            }
+                            watchdog::enter(0, 0);
                             if let Some(len) = self.options.zero_stack_after_guest_to_host_call {
                                 log_once!("Applying zeroing of stack after guest to host call.");
                                 let start = self.cpu.regs()[cpu::Cpu::SP] - len;
@@ -1694,7 +1876,7 @@ impl Environment {
                 Err(payload) => {
                     let Some(env) = panic_cell.take() else {
                         log_no_panic!("Did not recieve env for coroutine unwind, must abort!");
-                        std::process::exit(-1)
+                        crate::environment::watchdog::leave(-1)
                     };
                     let _ = std::mem::replace(self, env);
                     self.yielder = yielder;
@@ -1711,6 +1893,16 @@ impl Environment {
     /// decrementing semaphores, setting the thread to be unblocked, etc.).
     /// It is not required that the thread is switched to immediately.
     fn schedule_next_thread(&mut self) -> ThreadId {
+        if watchdog::DUMP.load(std::sync::atomic::Ordering::Relaxed)
+            && watchdog::DUMP.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            for (tid, thread) in self.threads.iter().enumerate() {
+                if thread.is_alive() {
+                    echo!("WATCHDOG thread {} waiting for {:?}", tid, thread.blocked_by);
+                }
+            }
+            self.stack_trace_all();
+        }
         // GDB can allow schedule_next_thread to be called twice in a row -
         // we make sure that this works by immediately fufilling conditions
         // (relocking mutexes, decrementing semaphores, etc.)!
@@ -1969,7 +2161,7 @@ impl Drop for Environment {
                     log_no_panic!(
                         "Did not recieve env from coroutine unwind during drop, must abort!"
                     );
-                    std::process::exit(-1)
+                    crate::environment::watchdog::leave(-1)
                 });
             }
             *self = env;

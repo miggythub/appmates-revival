@@ -200,6 +200,12 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (bool)boolForKey:(id)key { // NSString *
+    if crate::gles::gles2::use_es2() {
+        let k = crate::frameworks::foundation::ns_string::to_rust_string(env, key);
+        if crate::cheats::enabled(&k) {
+            return true;
+        }
+    }
     let val: id = msg![env; this objectForKey:key];
     msg![env; val boolValue]
 }

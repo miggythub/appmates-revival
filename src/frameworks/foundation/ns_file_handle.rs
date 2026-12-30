@@ -69,6 +69,24 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 
++ (id)fileHandleForReadingFromURL:(id)url error:(crate::mem::MutPtr<id>)_e {
+    let p: id = msg![env; url path];
+    msg![env; this fileHandleForReadingAtPath:p]
+}
++ (id)fileHandleForWritingToURL:(id)url error:(crate::mem::MutPtr<id>)_e {
+    let p: id = msg![env; url path];
+    msg![env; this fileHandleForWritingAtPath:p]
+}
++ (id)fileHandleForUpdatingURL:(id)url error:(crate::mem::MutPtr<id>)_e {
+    let p: id = msg![env; url path];
+    msg![env; this fileHandleForUpdatingAtPath:p]
+}
+- (())synchronizeFile {}
+- (())truncateFileAtOffset:(u64)n {
+    let fd = env.objc.borrow::<NSFileHandleHostObject>(this).fd;
+    posix_io::ftruncate(env, fd, n as i64);
+    posix_io::lseek(env, fd, n as i64, posix_io::SEEK_SET);
+}
 - (i32)fileDescriptor {
     env.objc.borrow::<NSFileHandleHostObject>(this).fd
 }

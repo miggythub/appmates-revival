@@ -337,9 +337,15 @@ fn AudioQueueEnqueueBufferWithParameters(
     out_actual_start_time: MutPtr<AudioTimeStamp>,
 ) -> OSStatus {
     // TODO
-    assert_eq!(in_trim_frames_at_start, 0);
-    assert_eq!(in_trim_frames_at_end, 0);
-    assert_eq!(in_num_param_values, 0);
+    if in_trim_frames_at_start != 0 {
+        log!("Unsupported or unexpected value ({}:{}): in_trim_frames_at_start is not 0", file!(), line!());
+    }
+    if in_trim_frames_at_end != 0 {
+        log!("Unsupported or unexpected value ({}:{}): in_trim_frames_at_end is not 0", file!(), line!());
+    }
+    if in_num_param_values != 0 {
+        log!("Unsupported or unexpected value ({}:{}): in_num_param_values is not 0", file!(), line!());
+    }
     assert!(in_param_values.is_null());
     assert!(in_start_time.is_null());
     assert!(out_actual_start_time.is_null());

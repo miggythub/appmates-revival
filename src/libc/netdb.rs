@@ -70,7 +70,9 @@ fn getaddrinfo(
         hint.ai_protocol == IPPROTO_TCP || hint.ai_protocol == IPPROTO_UDP || hint.ai_protocol == 0
     );
     let ai_addrlen = hint.ai_addrlen;
-    assert_eq!(ai_addrlen, 0);
+    if ai_addrlen != 0 {
+        log!("Unsupported or unexpected value ({}:{}): ai_addrlen is not 0", file!(), line!());
+    }
     assert!(hint.ai_canonname.is_null());
     assert!(hint.ai_addr.is_null());
     assert!(hint.ai_next.is_null());

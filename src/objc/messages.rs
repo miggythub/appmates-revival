@@ -191,6 +191,36 @@ fn objc_msgSend_inner(
         return;
     }
 
+    if super2.is_none()
+        && !env.objc.objects.contains_key(&receiver)
+        && crate::libc::extra::is_block(env, receiver)
+    {
+        let name = selector.as_str(&env.mem).to_string();
+        let b: MutVoidPtr = receiver.cast();
+        let ret = match name.as_str() {
+            "copy" | "retain" | "copyWithZone:" => {
+                crate::libc::extra::_Block_copy(env, b).to_bits()
+            }
+            "release" => {
+                crate::libc::extra::_Block_release(env, b);
+                0
+            }
+            "autorelease" => receiver.to_bits(),
+            _ => {
+                log!("Message to block: {}", name);
+                0
+            }
+        };
+        env.cpu.regs_mut()[0] = ret;
+        return;
+    }
+
+    if !env.objc.objects.contains_key(&receiver) {
+        log!("ZOMBIE: message {} to dead object {:?}, treating it as nil", selector.as_str(&env.mem), receiver);
+        env.cpu.regs_mut()[0..2].fill(0);
+        return;
+    }
+
     let orig_class = super2.unwrap_or_else(|| ObjC::read_isa(receiver, &env.mem));
     assert!(orig_class != nil);
     if !skip_initialize {
@@ -211,8 +241,8 @@ fn objc_msgSend_inner(
                 ..
             } = class_host_object.as_any().downcast_ref().unwrap();
 
-            panic!(
-                "{} {:?} ({}class \"{}\", {:?}){} does not respond to selector \"{}\"!",
+            log!(
+                "NOMETHOD {} {:?} ({}class \"{}\", {:?}){} does not respond to selector \"{}\"!",
                 if is_metaclass { "Class" } else { "Object" },
                 receiver,
                 if is_metaclass { "meta" } else { "" },
@@ -225,6 +255,8 @@ fn objc_msgSend_inner(
                 },
                 selector.as_str(&env.mem),
             );
+            env.cpu.regs_mut()[0..2].fill(0);
+            return;
         }
 
         let host_object = env.objc.get_host_object(class).unwrap();
@@ -289,13 +321,15 @@ Type mismatch when sending message {} to {:?}!
             is_metaclass,
         }) = host_object.as_any().downcast_ref()
         {
-            panic!(
-                "Class \"{}\" ({:?}) is unimplemented. Call to {} method \"{}\".",
+            log!(
+                "NOCLASS Class \"{}\" ({:?}) is unimplemented. Call to {} method \"{}\".",
                 name,
                 class,
                 if is_metaclass { "class" } else { "instance" },
                 selector.as_str(&env.mem),
             );
+            env.cpu.regs_mut()[0..2].fill(0);
+            return;
         } else if let Some(&super::FakeClass {
             ref name,
             is_metaclass,

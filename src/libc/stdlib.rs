@@ -319,7 +319,10 @@ fn exit(env: &mut Environment, exit_code: i32) {
     set_errno(env, 0);
 
     echo!("App called exit(), exiting.");
-    std::process::exit(exit_code);
+    if !env.is_app_picker {
+        env.stack_trace_all();
+    }
+    crate::environment::watchdog::leave(exit_code);
 }
 
 fn bsearch(
@@ -434,7 +437,7 @@ fn wcstoul(
     res
 }
 
-fn strtoull(
+pub fn strtoull(
     env: &mut Environment,
     str: ConstPtr<u8>,
     endptr: MutPtr<MutPtr<u8>>,

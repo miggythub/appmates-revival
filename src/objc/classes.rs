@@ -467,7 +467,11 @@ fn substitute_classes(
         || name.starts_with("Flurry")
         || name.starts_with("Mobclix")
         || name.starts_with("OpenFeint")
-        || name.starts_with("Tapjoy"))
+        || name.starts_with("Tapjoy")
+        || ["Burstly", "IMA", "IMC", "IMM", "IMP", "IMW", "IMS", "IMN", "IMH", "IME", "IMB", "IMI", "GAD", "MM", "AS_",
+            "OAI", "CSC", "CSO", "CSD", "DMN", "DMO", "Critter", "CRC", "PLCrash", "AdServe",
+            "AnalyticsTracker", "EasyURL", "EasyCache", "MoreGames", "InAppPurchase"]
+            .iter().any(|p| name.starts_with(p)))
     {
         return None;
     }
@@ -1022,6 +1026,9 @@ pub(super) fn class_getSuperclass(env: &mut Environment, cls: Class) -> Class {
 }
 
 pub(super) fn class_getInstanceSize(env: &mut Environment, cls: Class) -> GuestUSize {
+    if env.objc.is_fake_class(cls) || env.objc.is_unimplemented_class(cls) {
+        return 64;
+    }
     if cls == nil {
         0
     } else {

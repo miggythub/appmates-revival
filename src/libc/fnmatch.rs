@@ -66,7 +66,9 @@ pub(super) fn fnmatch(
     assert!(!pattern_str.contains('\\')); // TODO
     assert!(!pattern_str.contains('?') && !pattern_str.contains('[')); // TODO
 
-    assert_eq!(flags, 0); // TODO
+    if flags != 0 {
+        log!("Unsupported or unexpected value ({}:{}): flags is not 0", file!(), line!());
+    }
     let a = env.mem.cstr_at(string);
     let b = env.mem.cstr_at(pattern);
 

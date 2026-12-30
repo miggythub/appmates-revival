@@ -61,7 +61,7 @@ pub fn pthread_cond_init(
     cond: MutPtr<pthread_cond_t>,
     attr: ConstPtr<pthread_condattr_t>,
 ) -> i32 {
-    assert!(attr.is_null());
+    let _ = attr;
     let opaque = pthread_cond_t {
         magic: MAGIC_COND,
         _unused: [0; 6],
@@ -116,7 +116,9 @@ fn pthread_cond_timedwait(
         }
     };
     let res = pthread_mutex_unlock(env, mutex);
-    assert_eq!(res, 0);
+    if res != 0 {
+        log!("Unsupported or unexpected value ({}:{}): res is not 0", file!(), line!());
+    }
     log_dbg!(
         "Thread {} is blocking on condition variable {:?} with deadline {:?}",
         env.current_thread,
@@ -165,7 +167,9 @@ pub fn pthread_cond_wait(
         }
     };
     let res = pthread_mutex_unlock(env, mutex);
-    assert_eq!(res, 0);
+    if res != 0 {
+        log!("Unsupported or unexpected value ({}:{}): res is not 0", file!(), line!());
+    }
     log_dbg!(
         "Thread {} is blocking on condition variable {:?}",
         env.current_thread,

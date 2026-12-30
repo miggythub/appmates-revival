@@ -35,6 +35,7 @@ pub mod posix_io;
 pub mod pthread;
 pub mod sched;
 pub mod semaphore;
+pub mod extra;
 pub mod setjmp;
 pub mod signal;
 pub mod stdio;
@@ -61,6 +62,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         dlfcn::FUNCTIONS,
         dns_sd::FUNCTIONS,
         errno::FUNCTIONS,
+        extra::FUNCTIONS,
         fnmatch::FUNCTIONS,
         glob::FUNCTIONS,
         ifaddrs::FUNCTIONS,
@@ -117,6 +119,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
 /// Container for state of various child modules
 #[derive(Default)]
 pub struct State {
+    pub extra: extra::State,
     dirent: dirent::State,
     keymgr: keymgr::State,
     math: math::State,

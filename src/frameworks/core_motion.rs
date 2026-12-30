@@ -33,6 +33,15 @@ const CLASSES: ClassExports = objc_classes! {
     // method. (All devices have accelerometer, but only some do have gyro).
     false
 }
+- (())startAccelerometerUpdatesToQueue:(crate::objc::id)_q withHandler:(crate::objc::id)_h {}
+- (())setAccelerometerUpdateInterval:(f64)_v {}
+- (())setGyroUpdateInterval:(f64)_v {}
+- (())setDeviceMotionUpdateInterval:(f64)_v {}
+- (())startAccelerometerUpdates {}
+- (())stopAccelerometerUpdates {}
+- (crate::objc::id)gyroData { crate::objc::nil }
+- (crate::objc::id)deviceMotion { crate::objc::nil }
+- (crate::objc::id)accelerometerData { crate::objc::nil }
 - (bool)isAccelerometerAvailable {
     // According to https://developer.apple.com/documentation/coremotion/getting-raw-accelerometer-events?language=objc,
     // every iOS device has an accelerometer, but on real hardware this method

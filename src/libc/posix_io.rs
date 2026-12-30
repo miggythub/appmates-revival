@@ -55,7 +55,9 @@ fn file_idx_to_fd(idx: usize) -> FileDescriptor {
         .unwrap()
 }
 fn fd_to_file_idx(fd: FileDescriptor) -> usize {
-    fd.checked_sub(NORMAL_FILENO_BASE).unwrap() as usize
+    fd.checked_sub(NORMAL_FILENO_BASE)
+        .and_then(|i| usize::try_from(i).ok())
+        .unwrap_or(usize::MAX)
 }
 
 /// File descriptor type. This alias is for readability, POSIX just uses `int`.
@@ -216,7 +218,7 @@ pub fn open_direct(env: &mut Environment, path: ConstPtr<u8>, flags: i32) -> Fil
             find_or_create_fd(env, host_object)
         }
         Err(error) => {
-            log!("Warning: open({path:?}, {flags:#x}) failed with: {error:?}, returning -1");
+            log_dbg!("Warning: open({path:?}, {flags:#x}) failed with: {error:?}, returning -1");
             let errno = match error {
                 FsError::AccessDenied => EACCES,
                 FsError::AlreadyExist => EEXIST,
@@ -354,7 +356,10 @@ pub fn pread(
 
 /// Helper for C `feof()`.
 pub(super) fn eof(env: &mut Environment, fd: FileDescriptor) -> i32 {
-    let file = env.libc_state.posix_io.file_for_fd(fd).unwrap();
+    let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
+        log!("Warning: use of closed file {}", fd);
+        return -1;
+    };
     if file.reached_eof {
         1
     } else {
@@ -367,7 +372,10 @@ pub(super) fn clearerr(env: &mut Environment, fd: FileDescriptor) {
     // TODO: handle errno properly
     set_errno(env, 0);
 
-    let file = env.libc_state.posix_io.file_for_fd(fd).unwrap();
+    let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
+        log!("Warning: use of closed file {}", fd);
+        return;
+    };
     file.reached_eof = false;
 }
 
@@ -396,10 +404,22 @@ pub fn write(
     set_errno(env, 0);
 
     // TODO: error handling for unknown fd?
-    let file = env.libc_state.posix_io.file_for_fd(fd).unwrap();
+    if fd == 1 || fd == 2 {
+        if !buffer.is_null() {
+            let text = String::from_utf8_lossy(env.mem.bytes_at(buffer.cast(), size)).into_owned();
+            echo!("(app) {}", text.trim_end());
+        }
+        return size as GuestISize;
+    }
+    let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
+        log!("Warning: use of closed file {}", fd);
+        return -1;
+    };
 
     if buffer.is_null() {
-        assert_eq!(size, 0);
+        if size != 0 {
+            log!("Unsupported or unexpected value ({}:{}): size is not 0", file!(), line!());
+        }
         return 0;
     }
 
@@ -761,7 +781,10 @@ fn fcntl(
 
     match cmd {
         F_GETFD => {
-            let file = env.libc_state.posix_io.file_for_fd(fd).unwrap();
+            let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
+        log!("Warning: use of closed file {}", fd);
+        return -1;
+    };
             return file.flags;
         }
         F_SETFD => {
@@ -781,7 +804,10 @@ fn fcntl(
                     flags
                 );
             }
-            let file = env.libc_state.posix_io.file_for_fd(fd).unwrap();
+            let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
+        log!("Warning: use of closed file {}", fd);
+        return -1;
+    };
             file.flags = flags;
         }
         F_GETLK => {
@@ -891,11 +917,14 @@ fn fsync(env: &mut Environment, fd: FileDescriptor) -> i32 {
     }
 }
 
-fn ftruncate(env: &mut Environment, fd: FileDescriptor, len: off_t) -> i32 {
+pub fn ftruncate(env: &mut Environment, fd: FileDescriptor, len: off_t) -> i32 {
     // TODO: handle errno properly
     set_errno(env, 0);
 
-    let file = env.libc_state.posix_io.file_for_fd(fd).unwrap();
+    let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
+        log!("Warning: use of closed file {}", fd);
+        return -1;
+    };
     match file.file.set_len(len as u64) {
         Ok(()) => 0,
         Err(_) => -1, // TODO: set errno
@@ -1001,12 +1030,18 @@ fn validate_lock(env: &mut Environment, fd: FileDescriptor, lock: &flock) -> Res
     let lock_start = match whence {
         SEEK_SET => lock.start,
         SEEK_CUR => {
-            let file = env.libc_state.posix_io.file_for_fd(fd).unwrap();
+            let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
+        log!("Warning: use of closed file {}", fd);
+        return Err(-1);
+    };
             let file_position = file.file.stream_position().unwrap();
             file_position as i64 + lock.start
         }
         SEEK_END => {
-            let file = env.libc_state.posix_io.file_for_fd(fd).unwrap();
+            let Some(file) = env.libc_state.posix_io.file_for_fd(fd) else {
+        log!("Warning: use of closed file {}", fd);
+        return Err(-1);
+    };
             let size: i64 = file.file.stream_len().unwrap().try_into().unwrap();
             size + lock.start
         }

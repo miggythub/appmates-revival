@@ -86,7 +86,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
     }
 
     let now = Instant::now();
-    let interval = 1.0 / 60.0; // 60Hz
+    let interval = std::env::var("TOUCHHLE_UI_HZ").ok().and_then(|v| v.parse::<f64>().ok()).map_or(1.0 / 60.0, |v| 1.0 / v);
     let new_recomposite_next = if let Some(recomposite_next) = env
         .framework_state
         .core_animation
@@ -120,6 +120,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
         .composition
         .recomposite_next = new_recomposite_next;
 
+    env.mem.heap_scan("frame");
     let window_layers: Vec<id> = windows
         .into_iter()
         .map(|window| {
@@ -182,6 +183,9 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
                 gles11::UNSIGNED_BYTE,
                 std::ptr::null(),
             );
+            for wrap in [gles11::TEXTURE_WRAP_S, gles11::TEXTURE_WRAP_T] {
+                gles.TexParameteri(gles11::TEXTURE_2D, wrap, gles11::CLAMP_TO_EDGE as _);
+            }
             gles.TexParameteri(
                 gles11::TEXTURE_2D,
                 gles11::TEXTURE_MIN_FILTER,
@@ -335,6 +339,8 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
                 root_layer,
                 cumulative_transform,
                 opacity,
+                None,
+                (scale_hack as f32, fb_height as f32),
             );
         }
     }
@@ -345,6 +351,7 @@ pub fn recomposite_if_necessary(env: &mut Environment, force: bool) -> Option<In
 
     // Clean up some GL state
     unsafe {
+        gles.Disable(gles11::SCISSOR_TEST);
         gles.Viewport(0, 0, fb_width as _, fb_height as _);
         gles.Color4f(1.0, 1.0, 1.0, 1.0);
         gles.Disable(gles11::BLEND);
@@ -410,6 +417,8 @@ unsafe fn composite_layer_recursive(
     layer: id,
     cumulative_transform: Matrix<4>,
     opacity: CGFloat,
+    clip: Option<[f32; 4]>,
+    fb: (f32, f32),
 ) {
     // TODO: this can't handle zPosition among other things, but it is not
     //       supported yet :)
@@ -426,6 +435,19 @@ unsafe fn composite_layer_recursive(
     let window = env.window.as_mut().unwrap();
     let mut gles = window.make_internal_gl_ctx_current();
 
+    let mut clip = clip;
+    if let Some([x0, y0, x1, y1]) = clip {
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let (scale, h) = fb;
+        let px = |v: f32| (v * scale).round() as i32;
+        gles.Enable(gles11::SCISSOR_TEST);
+        gles.Scissor(px(x0), h as i32 - px(y1), px(x1) - px(x0), px(y1) - px(y0));
+    } else {
+        gles.Disable(gles11::SCISSOR_TEST);
+    }
+
     let opacity = opacity * host_obj.opacity;
     let cumulative_transform = {
         let CALayerHostObject { bounds, .. } = host_obj;
@@ -434,6 +456,20 @@ unsafe fn composite_layer_recursive(
         let cumulative_transform =
             <Matrix<4> as From<_>>::from(host_obj.superlayer_to_layer_transform())
                 .multiply(&cumulative_transform);
+
+        if host_obj.masks_to_bounds {
+            let (o, s) = (bounds.origin, bounds.size);
+            let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for (x, y) in [(0., 0.), (1., 0.), (0., 1.), (1., 1.)] {
+                let p = cumulative_transform
+                    .transform([o.x + x * s.width, o.y + y * s.height, 0.0, 1.0]);
+                r = [r[0].min(p[0]), r[1].min(p[1]), r[2].max(p[0]), r[3].max(p[1])];
+            }
+            if let Some(c) = clip {
+                r = [r[0].max(c[0]), r[1].max(c[1]), r[2].min(c[2]), r[3].min(c[3])];
+            }
+            clip = Some(r);
+        }
 
         // Reposition and scale the unit quad (see ARRAY_BUFFER binding)
         // so it will have the right size in this layer's co-ordinate space.
@@ -526,13 +562,18 @@ unsafe fn composite_layer_recursive(
         false
     };
 
-    let need_texture = host_obj.presented_pixels.is_some()
+    let need_texture = host_obj.shared_texture.is_some()
+        || host_obj.presented_pixels.is_some()
         || host_obj.contents != nil
         || host_obj.cg_context.is_some();
-    let need_update = need_texture && !host_obj.gles_texture_is_up_to_date;
+    let need_update = need_texture
+        && !host_obj.gles_texture_is_up_to_date
+        && host_obj.shared_texture.is_none();
 
     if need_texture {
-        if let Some(texture) = host_obj.gles_texture {
+        if let Some(texture) = host_obj.shared_texture {
+            gles.BindTexture(gles11::TEXTURE_2D, texture);
+        } else if let Some(texture) = host_obj.gles_texture {
             gles.BindTexture(gles11::TEXTURE_2D, texture);
         } else {
             assert!(!host_obj.gles_texture_is_up_to_date);
@@ -599,7 +640,10 @@ unsafe fn composite_layer_recursive(
             .unwrap();
 
         gles.Color4f(opacity, opacity, opacity, opacity);
-        if opacity == 1.0 && host_obj.opaque && !have_background {
+        if opacity == 1.0
+            && host_obj.opaque
+            && (!have_background || host_obj.shared_texture.is_some())
+        {
             gles.Disable(gles11::BLEND);
         } else {
             gles.Enable(gles11::BLEND);
@@ -635,13 +679,14 @@ unsafe fn composite_layer_recursive(
     // avoid holding mutable borrow while recursing
     let original_host_obj = env.objc.borrow_mut::<CALayerHostObject>(layer);
     for &child_layer in &original_host_obj.sublayers.clone() {
-        // TODO: clipping/masksToBounds support
         composite_layer_recursive(
             env,
             animation_state,
             child_layer,
             cumulative_transform,
             opacity,
+            clip,
+            fb,
         )
     }
 }
@@ -718,6 +763,9 @@ unsafe fn upload_rgba8_pixels(gles: &mut dyn GLES, pixels: &[u8], dimensions: (u
         gles11::UNSIGNED_BYTE,
         pixels.as_ptr() as *const _,
     );
+    for wrap in [gles11::TEXTURE_WRAP_S, gles11::TEXTURE_WRAP_T] {
+        gles.TexParameteri(gles11::TEXTURE_2D, wrap, gles11::CLAMP_TO_EDGE as _);
+    }
     gles.TexParameteri(
         gles11::TEXTURE_2D,
         gles11::TEXTURE_MIN_FILTER,

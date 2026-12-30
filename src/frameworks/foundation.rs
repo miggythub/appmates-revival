@@ -27,6 +27,7 @@ pub mod ns_date_formatter;
 pub mod ns_dictionary;
 pub mod ns_enumerator;
 pub mod ns_error;
+pub mod ns_extra;
 pub mod ns_exception;
 pub mod ns_file_handle;
 pub mod ns_file_manager;
@@ -104,6 +105,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
         ns_url_request::CLASSES,
         ns_user_defaults::CLASSES,
         ns_value::CLASSES,
+        ns_extra::CLASSES,
         ns_xml_parser::CLASSES,
     ],
     constant_exports: &[

@@ -64,6 +64,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     touches_for_view
 }
 
+- (id)touchesForGestureRecognizer:(id)_r {
+    msg![env; this allTouches]
+}
 - (id)allTouches {
     let &UIEventHostObject { touches, .. } = env.objc.borrow(this);
     touches

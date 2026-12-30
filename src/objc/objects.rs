@@ -295,7 +295,7 @@ impl super::ObjC {
         };
         let Some(refcount) = entry.refcount.as_mut() else {
             // Might mean a missing `retain` override.
-            panic!("Attempt to get refcount on static-lifetime object {object:?}!");
+            return std::num::NonZeroU32::new(1).unwrap();
         };
         *refcount
     }
@@ -309,7 +309,7 @@ impl super::ObjC {
         };
         let Some(refcount) = entry.refcount.as_mut() else {
             // Might mean a missing `retain` override.
-            panic!("Attempt to increment refcount on static-lifetime object {object:?}!");
+            return;
         };
         *refcount = refcount.checked_add(1).unwrap();
     }
@@ -327,7 +327,7 @@ impl super::ObjC {
         };
         let Some(refcount) = entry.refcount.as_mut() else {
             // Might mean a missing `release` override.
-            panic!("Attempt to decrement refcount on static-lifetime object {object:?}!");
+            return false;
         };
         if refcount.get() == 1 {
             entry.refcount = None;

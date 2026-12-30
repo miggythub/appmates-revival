@@ -139,7 +139,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_object = UIFontHostObject {
         kind: get_equivalent_font(&font_name).unwrap_or_else(|| {
             log!("No replacement found for font {}. Using system font instead.", font_name);
-            FontKind::SansRegular
+            match (font_name.contains("Bold"), font_name.contains("Oblique") || font_name.contains("Italic")) {
+                (true, true) => FontKind::SansBoldItalic,
+                (true, false) => FontKind::SansBold,
+                (false, true) => FontKind::SansItalic,
+                (false, false) => FontKind::SansRegular,
+            }
         }),
         size: fontSize,
     };
@@ -147,6 +152,15 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
+- (id)fontWithSize:(CGFloat)size {
+    let kind = env.objc.borrow::<UIFontHostObject>(this).kind;
+    let class = env.objc.get_known_class("UIFont", &mut env.mem);
+    let new = env.objc.alloc_object(class, Box::new(UIFontHostObject { size, kind }), &mut env.mem);
+    autorelease(env, new)
+}
+- (CGFloat)pointSize {
+    env.objc.borrow::<UIFontHostObject>(this).size
+}
 - (CGFloat)ascender {
     let host_object = env.objc.borrow::<UIFontHostObject>(this);
     let font = env.framework_state.uikit.ui_font.get_font_by_kind(host_object.kind);

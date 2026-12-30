@@ -19,7 +19,7 @@ use touchHLE_gl_bindings::gles11::{
 
 use crate::dyld::{export_c_func, FunctionExports};
 use crate::frameworks::opengles::eagl::EAGLContextHostObject;
-use crate::gles::{gles11_raw as gles11, GLES}; // constants only
+use crate::gles::{gles11_raw as gles11, gles2, GLES}; // constants only
 use crate::mem::{ConstPtr, ConstVoidPtr, GuestISize, GuestUSize, Mem, MutPtr, MutVoidPtr, Ptr};
 use crate::objc::nil;
 use crate::Environment;
@@ -61,7 +61,7 @@ const SUPPORTED_COMPRESSED_TEXTURE_FORMATS: &[GLenum] = &[
 ///
 /// In case of missing EAGL context for a current thread,
 /// returns a default value.
-fn with_ctx_and_mem<T, U: Default>(env: &mut Environment, f: T) -> U
+pub(super) fn with_ctx_and_mem<T, U: Default>(env: &mut Environment, f: T) -> U
 where
     T: FnOnce(&mut dyn GLES, &mut Mem) -> U,
 {
@@ -267,9 +267,14 @@ fn glGetString(env: &mut Environment, name: GLenum) -> ConstPtr<GLubyte> {
     let res = if let Some(&str) = env.framework_state.opengles.strings_cache.get(&name) {
         str
     } else {
-        let new_str = with_ctx_and_mem(env, |_gles, mem| {
+        let new_str = with_ctx_and_mem(env, |gles, mem| {
+            let es2 = gles.is_es2();
             // Those values are extracted from the iPod touch 2nd gen, iOS 4.2.1
             let s: &[u8] = match name {
+                0x8B8C => b"OpenGL ES GLSL ES 1.00",
+                gles11::RENDERER if es2 => b"PowerVR SGX 543",
+                gles11::VERSION if es2 => b"OpenGL ES 2.0 IMGSGX543-63.24",
+                gles11::EXTENSIONS if es2 => b"GL_OES_depth24 GL_OES_rgb8_rgba8 GL_OES_mapbuffer GL_IMG_texture_compression_pvrtc GL_IMG_texture_format_BGRA8888 GL_EXT_texture_format_BGRA8888 GL_OES_standard_derivatives ",
                 gles11::VENDOR => {
                     b"Imagination Technologies"
                 }
@@ -541,6 +546,15 @@ fn glGenBuffers(env: &mut Environment, n: GLsizei, buffers: MutPtr<GLuint>) {
     })
 }
 fn glDeleteBuffers(env: &mut Environment, n: GLsizei, buffers: ConstPtr<GLuint>) {
+    if gles2::use_es2() {
+        for i in 0..n as u32 {
+            let name = env.mem.read(buffers + i);
+            buffer_copies().remove(&name);
+            if let Some((ptr, _)) = env.framework_state.opengles.shadow_buffers.remove(&name) {
+                env.mem.free(ptr);
+            }
+        }
+    }
     with_ctx_and_mem(env, |gles, mem| {
         let n_usize: GuestUSize = n.try_into().unwrap();
         let buffers = mem.ptr_at(buffers, n_usize);
@@ -557,6 +571,30 @@ fn glBufferData(
     data: ConstPtr<GLvoid>,
     usage: GLenum,
 ) {
+    if gles2::use_es2() {
+        let name = _get_currently_bound_buffer_object_name(env, target);
+        let shadow = env.framework_state.opengles.shadow_buffers.get(&name).copied();
+        match shadow {
+            Some((_, len)) if len == size as u32 => {
+                buffer_copies().remove(&name);
+                if !data.is_null() {
+                    update_shadow(env, target, 0, size as u32, data.cast());
+                }
+            }
+            _ => {
+                if let Some((ptr, _)) = shadow {
+                    env.framework_state.opengles.shadow_buffers.remove(&name);
+                    env.mem.free(ptr);
+                }
+                let copy = if data.is_null() {
+                    vec![0; size as usize]
+                } else {
+                    env.mem.bytes_at(data.cast(), size as u32).to_vec()
+                };
+                buffer_copies().insert(name, copy);
+            }
+        }
+    }
     with_ctx_and_mem(env, |gles, mem| unsafe {
         let data = if data.is_null() {
             std::ptr::null()
@@ -575,6 +613,9 @@ fn glBufferSubData(
     size: GuestGLsizeiptr,
     data: ConstPtr<GLvoid>,
 ) {
+    if !data.is_null() {
+        update_shadow(env, target, offset as u32, size as u32, data.cast());
+    }
     with_ctx_and_mem(env, |gles, mem| unsafe {
         let data = if data.is_null() {
             std::ptr::null()
@@ -618,7 +659,7 @@ fn glNormal3x(env: &mut Environment, nx: GLfixed, ny: GLfixed, nz: GLfixed) {
 /// parameter of certain functions is either a pointer or an offset!
 ///
 /// See also: [translate_pointer_or_offset_to_guest]
-unsafe fn translate_pointer_or_offset_to_host(
+pub(super) unsafe fn translate_pointer_or_offset_to_host(
     gles: &mut dyn GLES,
     mem: &Mem,
     pointer_or_offset: ConstVoidPtr,
@@ -934,13 +975,60 @@ fn glGenTextures(env: &mut Environment, n: GLsizei, textures: MutPtr<GLuint>) {
     with_ctx_and_mem(env, |gles, mem| {
         let n_usize: GuestUSize = n.try_into().unwrap();
         let textures = mem.ptr_at_mut(textures, n_usize);
-        unsafe { gles.GenTextures(n, textures) }
+        unsafe {
+            gles.GenTextures(n, textures);
+            if gles2::use_es2() {
+                let mut names = TEXTURE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+                for i in 0..n_usize as usize {
+                    let name = textures.add(i);
+                    // Skip names the app already made up for itself.
+                    while names.contains_key(&*name) {
+                        gles.GenTextures(1, name);
+                    }
+                    names.insert(*name, *name);
+                }
+            }
+        }
     })
+}
+/// The app's textures live in the same namespace as the ones used to draw the
+/// user interface. This keeps track of which are the app's (its name for a
+/// texture, and the real one), so it can never touch the others.
+static TEXTURE_NAMES: std::sync::Mutex<std::collections::BTreeMap<GLuint, GLuint>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+fn real_texture(gles: &mut dyn GLES, texture: GLuint) -> GLuint {
+    if texture == 0 || !gles2::use_es2() {
+        return texture;
+    }
+    let mut names = TEXTURE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&real) = names.get(&texture) {
+        return real;
+    }
+    let mut real = 0;
+    unsafe { gles.GenTextures(1, &mut real) };
+    log_dbg!("Texture {} was never created by the app, using {} for it", texture, real);
+    names.insert(texture, real);
+    real
 }
 fn glDeleteTextures(env: &mut Environment, n: GLsizei, textures: ConstPtr<GLuint>) {
     with_ctx_and_mem(env, |gles, mem| {
         let n_usize: GuestUSize = n.try_into().unwrap();
         let textures = mem.ptr_at(textures, n_usize);
+        if gles2::use_es2() {
+            let mut names = TEXTURE_NAMES.lock().unwrap_or_else(|e| e.into_inner());
+            for i in 0..n_usize as usize {
+                let name = unsafe { *textures.add(i) };
+                if let Some(real) = names.remove(&name) {
+                    unsafe { gles.DeleteTextures(1, &real) };
+                } else if name != 0 {
+                    static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    if SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 10 {
+                        log!("Ignoring deletion of texture {}, not the app's", name);
+                    }
+                }
+            }
+            return;
+        }
         unsafe { gles.DeleteTextures(n, textures) }
     })
 }
@@ -952,6 +1040,7 @@ fn glIsTexture(env: &mut Environment, texture: GLuint) -> GLboolean {
 }
 fn glBindTexture(env: &mut Environment, target: GLenum, texture: GLuint) {
     with_ctx_and_mem(env, |gles, _mem| unsafe {
+        let texture = real_texture(gles, texture);
         gles.BindTexture(target, texture)
     })
 }
@@ -1293,6 +1382,7 @@ fn glFramebufferTexture2DOES(
     level: i32,
 ) {
     with_ctx_and_mem(env, |gles, _mem| unsafe {
+        let texture = real_texture(gles, texture);
         gles.FramebufferTexture2DOES(target, attachment, textarget, texture, level)
     })
 }
@@ -1374,6 +1464,25 @@ fn glMapBufferOES(env: &mut Environment, target: GLenum, access: GLenum) -> MutP
     assert!(matches!(target, ARRAY_BUFFER | ELEMENT_ARRAY_BUFFER));
     assert!(access == WRITE_ONLY_OES);
     let buffer_object_name = _get_currently_bound_buffer_object_name(env, target);
+    if crate::gles::gles2::use_es2() {
+        // Never really map anything: reading GPU memory back is very slow.
+        let size = _get_buffer_size(env, target) as u32;
+        let old = env.framework_state.opengles.shadow_buffers.get(&buffer_object_name).copied();
+        if let Some((ptr, old_size)) = old {
+            if old_size == size {
+                return ptr;
+            }
+            env.mem.free(ptr);
+        }
+        let ptr: MutVoidPtr = env.mem.alloc(size.max(4)).cast();
+        // The app expects to find what it put there before.
+        if let Some(copy) = buffer_copies().remove(&buffer_object_name) {
+            let n = copy.len().min(size as usize);
+            env.mem.bytes_at_mut(ptr.cast(), n as u32).copy_from_slice(&copy[..n]);
+        }
+        env.framework_state.opengles.shadow_buffers.insert(buffer_object_name, (ptr, size));
+        return ptr;
+    }
     let host_buffer = with_ctx_and_mem_no_skip(env, |gles, _mem| unsafe {
         gles.MapBufferOES(target, access)
     });
@@ -1416,6 +1525,15 @@ fn glUnmapBufferOES(env: &mut Environment, target: GLenum) -> GLboolean {
     // "forwarding" of read/writes until the moment the buffer is unmapped.
     // The guest buffer is deallocated here
     let buffer_object_name = _get_currently_bound_buffer_object_name(env, target);
+    if crate::gles::gles2::use_es2() {
+        if let Some(&(ptr, size)) = env.framework_state.opengles.shadow_buffers.get(&buffer_object_name) {
+            with_ctx_and_mem(env, |gles, mem| unsafe {
+                let data = mem.ptr_at(ptr.cast_const().cast::<u8>(), size);
+                gles.BufferData(target, size as HostGLsizeiptr, data.cast(), gles11::DYNAMIC_DRAW)
+            });
+        }
+        return 1;
+    }
 
     let current_ctx = env
         .framework_state
@@ -1449,6 +1567,9 @@ fn glUnmapBufferOES(env: &mut Environment, target: GLenum) -> GLboolean {
 /// It prevents divisions by zero in levels where fog is used and both
 /// values are set to 10000.
 unsafe fn clamp_fog_state_values(gles: &mut dyn GLES) -> Option<(f32, f32)> {
+    if gles.is_es2() {
+        return None;
+    }
     let mut fogEnabled: GLboolean = 0;
     gles.GetBooleanv(gles11::FOG, &mut fogEnabled);
     if fogEnabled != 0 {
@@ -1615,6 +1736,22 @@ pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(glTexEnviv(_, _, _)),
     export_c_func!(glMultiTexCoord4f(_, _, _, _, _)),
     export_c_func!(glMultiTexCoord4x(_, _, _, _, _)),
+    // Core names in OpenGL ES 2.0
+    ("_glGenFramebuffers", &(glGenFramebuffersOES as fn(&mut Environment, _, _) -> _)),
+    ("_glGenRenderbuffers", &(glGenRenderbuffersOES as fn(&mut Environment, _, _) -> _)),
+    ("_glIsFramebuffer", &(glIsFramebufferOES as fn(&mut Environment, _) -> _)),
+    ("_glIsRenderbuffer", &(glIsRenderbufferOES as fn(&mut Environment, _) -> _)),
+    ("_glBindFramebuffer", &(glBindFramebufferOES as fn(&mut Environment, _, _) -> _)),
+    ("_glBindRenderbuffer", &(glBindRenderbufferOES as fn(&mut Environment, _, _) -> _)),
+    ("_glRenderbufferStorage", &(glRenderbufferStorageOES as fn(&mut Environment, _, _, _, _) -> _)),
+    ("_glFramebufferRenderbuffer", &(glFramebufferRenderbufferOES as fn(&mut Environment, _, _, _, _) -> _)),
+    ("_glFramebufferTexture2D", &(glFramebufferTexture2DOES as fn(&mut Environment, _, _, _, _, _) -> _)),
+    ("_glGetFramebufferAttachmentParameteriv", &(glGetFramebufferAttachmentParameterivOES as fn(&mut Environment, _, _, _, _) -> _)),
+    ("_glGetRenderbufferParameteriv", &(glGetRenderbufferParameterivOES as fn(&mut Environment, _, _, _) -> _)),
+    ("_glCheckFramebufferStatus", &(glCheckFramebufferStatusOES as fn(&mut Environment, _) -> _)),
+    ("_glDeleteFramebuffers", &(glDeleteFramebuffersOES as fn(&mut Environment, _, _) -> _)),
+    ("_glDeleteRenderbuffers", &(glDeleteRenderbuffersOES as fn(&mut Environment, _, _) -> _)),
+    ("_glGenerateMipmap", &(glGenerateMipmapOES as fn(&mut Environment, _) -> _)),
     // OES_framebuffer_object
     export_c_func!(glGenFramebuffersOES(_, _)),
     export_c_func!(glGenRenderbuffersOES(_, _)),
@@ -1639,14 +1776,41 @@ pub const FUNCTIONS: FunctionExports = &[
 fn _get_currently_bound_buffer_object_name(env: &mut Environment, target: GLenum) -> GLuint {
     with_ctx_and_mem(env, |gles, _mem| unsafe {
         let pname = match target {
-            ARRAY_BUFFER => VERTEX_ARRAY_BUFFER_BINDING,
+            // (GLES 1.1's VERTEX_ARRAY_BUFFER_BINDING is a different thing.)
+            ARRAY_BUFFER => gles11::ARRAY_BUFFER_BINDING,
             ELEMENT_ARRAY_BUFFER => ELEMENT_ARRAY_BUFFER_BINDING,
             _ => panic!(),
         };
-        let currently_bound_buffer_name: GLuint = 0;
-        gles.GetIntegerv(pname, &mut (currently_bound_buffer_name as GLint));
-        currently_bound_buffer_name
+        let mut currently_bound_buffer_name: GLint = 0;
+        gles.GetIntegerv(pname, &mut currently_bound_buffer_name);
+        currently_bound_buffer_name as GLuint
     })
+}
+
+/// Contents of the buffers that were never mapped so far.
+fn buffer_copies() -> std::sync::MutexGuard<'static, std::collections::HashMap<GLuint, Vec<u8>>> {
+    static COPIES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<GLuint, Vec<u8>>>> =
+        std::sync::LazyLock::new(Default::default);
+    COPIES.lock().unwrap_or_else(|e| e.into_inner())
+}
+/// Keep the copy made for `glMapBufferOES` in step with other uploads.
+fn update_shadow(env: &mut Environment, target: GLenum, offset: u32, size: u32, data: ConstPtr<u8>) {
+    if !gles2::use_es2() {
+        return;
+    }
+    let name = _get_currently_bound_buffer_object_name(env, target);
+    if let Some(copy) = buffer_copies().get_mut(&name) {
+        let (a, b) = (offset as usize, (offset + size) as usize);
+        if b <= copy.len() {
+            copy[a..b].copy_from_slice(env.mem.bytes_at(data, size));
+        }
+        return;
+    }
+    if let Some(&(ptr, len)) = env.framework_state.opengles.shadow_buffers.get(&name) {
+        if offset + size <= len {
+            env.mem.memmove(ptr.cast::<u8>().cast_void() + offset, data.cast_void(), size);
+        }
+    }
 }
 
 fn _get_buffer_size(env: &mut Environment, target: GLenum) -> GLint {

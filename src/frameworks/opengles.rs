@@ -10,6 +10,7 @@
 //! topic.
 
 mod eagl;
+mod gles2_guest;
 mod gles_guest;
 
 use touchHLE_gl_bindings::gles11::types::GLenum;
@@ -21,7 +22,7 @@ pub const DYLIB: crate::dyld::HostDylib = crate::dyld::HostDylib {
     aliases: &[],
     class_exports: &[eagl::CLASSES],
     constant_exports: &[eagl::CONSTANTS],
-    function_exports: &[gles_guest::FUNCTIONS],
+    function_exports: &[gles_guest::FUNCTIONS, gles2_guest::FUNCTIONS],
 };
 
 #[derive(Default)]
@@ -29,6 +30,8 @@ pub struct State {
     /// Current EAGLContext for each thread
     current_ctxs: std::collections::HashMap<crate::ThreadId, Option<crate::objc::id>>,
     strings_cache: std::collections::HashMap<GLenum, ConstPtr<u8>>,
+    /// OpenGL ES 2.0 only: guest-side copies of buffers the app has mapped.
+    shadow_buffers: std::collections::HashMap<GLenum, (crate::mem::MutVoidPtr, u32)>,
 }
 impl State {
     fn current_ctx_for_thread(&mut self, thread: crate::ThreadId) -> &mut Option<crate::objc::id> {

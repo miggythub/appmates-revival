@@ -103,6 +103,18 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; this setNeedsDisplay];
 }
 
+- (())setContentOffset:(CGPoint)offset animated:(bool)_a {
+    () = msg![env; this setContentOffset:offset];
+}
+- (())setBouncesZoom:(bool)_v {}
+- (())setMinimumZoomScale:(f32)_v {}
+- (())setMaximumZoomScale:(f32)_v {}
+- (f32)minimumZoomScale { 1.0 }
+- (f32)maximumZoomScale { 1.0 }
+- (f32)zoomScale { 1.0 }
+- (())setZoomScale:(f32)_v {}
+- (())setZoomScale:(f32)_v animated:(bool)_a {}
+- (())setDecelerationRate:(f32)_v {}
 - (CGSize)contentSize {
     env.objc.borrow::<UIScrollViewHostObject>(this).content_size
 }

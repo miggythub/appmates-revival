@@ -87,3 +87,10 @@ cargo-license = "0.5.1"
 cc = { workspace = true }
 cmake = { workspace = true }
 gl_generator = { workspace = true }
+
+[profile.dev-fast]
+inherits = "release"
+opt-level = 2
+incremental = true
+codegen-units = 16
+debug = false

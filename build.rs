@@ -82,7 +82,11 @@ pub fn main() {
     std::fs::write(out_dir.join("dynarmic_license.txt"), dynarmic_summary).unwrap();
 
     // libc++_shared.so has to be copied into the APK. See README of cargo-ndk.
-    if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "android" {
+    if std::env::var_os("THLE_CUSTOM_TOOLCHAIN").is_some() {
+        println!("cargo:rustc-link-lib=static=c++_static");
+        println!("cargo:rustc-link-lib=static=c++abi");
+        println!("cargo:rustc-link-arg=-Wl,--no-undefined");
+    } else if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "android" {
         println!("cargo:rustc-link-lib=c++_shared");
         let sysroot_libs_path =
             PathBuf::from(std::env::var_os("CARGO_NDK_SYSROOT_LIBS_PATH").unwrap());

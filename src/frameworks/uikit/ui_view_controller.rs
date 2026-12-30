@@ -71,7 +71,13 @@ pub const CLASSES: ClassExports = objc_classes! {
     let key_ns_string = get_static_str(env, "UIView");
     let view: id = msg![env; coder decodeObjectForKey:key_ns_string];
 
-    () = msg![env; this setView:view];
+    if view != nil {
+        () = msg![env; this setView:view];
+    }
+    let key_ns_string = get_static_str(env, "UINibName");
+    let nib_name: id = msg![env; coder decodeObjectForKey:key_ns_string];
+    retain(env, nib_name);
+    env.objc.borrow_mut::<UIViewControllerHostObject>(this).nib_name = nib_name;
 
     this
 }
@@ -175,6 +181,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     log_dbg!("[(UIViewController*){:?} viewDidDisappear:{}]", this, animated);
 }
 
+- (id)navigationController { nil }
+- (id)parentViewController { nil }
+- (NSInteger)interfaceOrientation { 1 }
 - (())setTitle:(id)title { // NSString *
     todo_objc_setter!(this, to_rust_string(env, title));
 }

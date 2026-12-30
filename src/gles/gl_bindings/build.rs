@@ -28,6 +28,11 @@ fn main() {
     .write_bindings(GlobalGenerator, &mut file)
     .unwrap();
 
+    let mut file = File::create(out_dir.join("gles20.rs")).unwrap();
+    Registry::new(Api::Gles2, (2, 0), Profile::Core, Fallbacks::All, ["GL_OES_mapbuffer"])
+        .write_bindings(GlobalGenerator, &mut file)
+        .unwrap();
+
     let mut file = File::create(out_dir.join("gles11.rs")).unwrap();
     Registry::new(
         Api::Gles1,

@@ -139,6 +139,10 @@ fn init_common(env: &mut Environment, this: id) -> id {
     () = msg![env; layer setOpaque:true];
 
     env.objc.borrow_mut::<UIViewHostObject>(this).layer = layer;
+    let scroll_view: crate::objc::Class = env.objc.get_known_class("UIScrollView", &mut env.mem);
+    if msg![env; this isKindOfClass:scroll_view] {
+        () = msg![env; layer setMasksToBounds:true];
+    }
 
     env.framework_state.uikit.ui_view.views.push(this);
 
@@ -282,7 +286,13 @@ pub const CLASSES: ClassExports = objc_classes! {
                 () = msg![env; animation_delegate setDidStopSelector:did_stop_selector];
             }
             let total_animation_count = animations.len() as u32;
-            () = msg![env; animation_delegate setTotalAnimationCount:total_animation_count];
+            () = msg![env; animation_delegate setTotalAnimationCount:(total_animation_count.max(1))];
+            if total_animation_count == 0 {
+                // Nothing to wait for, but the delegate must still hear that
+                // the block is over.
+                let sel = env.objc.register_host_selector("_touchHLE_nothingToAnimate".to_string(), &mut env.mem);
+                () = msg![env; animation_delegate performSelector:sel withObject:nil afterDelay:0.0f64];
+            }
             animation_delegate
         };
         let delay: id = msg_class![env; CATransaction valueForKey:(get_static_str(env, touchHLE_kCATransactionAnimationDelay))];
@@ -355,6 +365,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     let key_ns_string = get_static_str(env, "UIHidden");
     let hidden: bool = msg![env; coder decodeBoolForKey:key_ns_string];
 
+    let key_ns_string = get_static_str(env, "UIClipsToBounds");
+    let clips: bool = msg![env; coder decodeBoolForKey:key_ns_string];
+    if clips {
+        () = msg![env; this setClipsToBounds:true];
+    }
+
     let key_ns_string = get_static_str(env, "UIOpaque");
     let opaque: bool = msg![env; coder decodeBoolForKey:key_ns_string];
 
@@ -385,6 +401,17 @@ pub const CLASSES: ClassExports = objc_classes! {
         subview_count,
     );
 
+    let key_ns_string = get_static_str(env, "UIUserInteractionDisabled");
+    let no_touch: bool = msg![env; coder decodeBoolForKey:key_ns_string];
+    if no_touch {
+        () = msg![env; this setUserInteractionEnabled:false];
+    }
+    let key_ns_string = get_static_str(env, "UIAlpha");
+    if msg![env; coder containsValueForKey:key_ns_string] {
+        let alpha: CGFloat = msg![env; coder decodeFloatForKey:key_ns_string];
+        () = msg![env; this setAlpha:alpha];
+    }
+
     () = msg![env; this setBounds:bounds];
     () = msg![env; this setCenter:center];
     () = msg![env; this setHidden:hidden];
@@ -399,6 +426,21 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 
     this
+}
+
+- (())addGestureRecognizer:(id)r {
+    crate::frameworks::uikit::ui_gesture_recognizer::add(env, this, r);
+}
+- (())removeGestureRecognizer:(id)r {
+    crate::frameworks::uikit::ui_gesture_recognizer::remove(env, this, r);
+}
+- (id)gestureRecognizers {
+    let l = env.framework_state.uikit.ui_gesture.by_view.get(&this).cloned().unwrap_or_default();
+    for &r in &l {
+        retain(env, r);
+    }
+    let a = crate::frameworks::foundation::ns_array::from_vec(env, l);
+    crate::objc::autorelease(env, a)
 }
 
 - (NSInteger)tag {
@@ -443,6 +485,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     log!("TODO: ignoring setExclusiveTouch:{} for view {:?}", exclusive, this);
 }
 
+- (())setNeedsLayout {
+    msg![env; this layoutSubviews]
+}
+- (())layoutIfNeeded {}
 - (())layoutSubviews {
     // On iOS 5.1 and earlier, the default implementation of this method does
     // nothing.
@@ -616,6 +662,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())dealloc {
+    crate::frameworks::uikit::ui_gesture_recognizer::view_gone(env, this);
     let UIViewHostObject {
         layer,
         superview,
@@ -657,7 +704,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (())setClipsToBounds:(bool)clips {
-    todo_objc_setter!(this, clips);
+    let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
+    msg![env; layer setMasksToBounds:clips]
 }
 
 - (bool)isOpaque {
@@ -684,8 +732,17 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg_class![env; UIColor colorWithCGColor:cg_color]
 }
 - (())setBackgroundColor:(id)color { // UIColor*
-    let color: CGColorRef = msg![env; color CGColor];
     let layer = env.objc.borrow::<UIViewHostObject>(this).layer;
+    let pattern = crate::frameworks::uikit::ui_color::pattern_of(env, color);
+    if pattern != nil {
+        let bounds: CGRect = msg![env; this bounds];
+        let cg = crate::frameworks::uikit::ui_color::tile(env, pattern, bounds.size.width as u32, bounds.size.height as u32);
+        () = msg![env; layer setContents:cg];
+        crate::objc::release(env, cg);
+        () = msg![env; layer setBackgroundColor:nil];
+        return;
+    }
+    let color: CGColorRef = msg![env; color CGColor];
     msg![env; layer setBackgroundColor:color]
 }
 
@@ -851,7 +908,9 @@ pub const CLASSES: ClassExports = objc_classes! {
                fromView:(id)other { // UIView*
     if other == nil {
         let window: id = msg![env; this window];
-        assert!(window != nil);
+        if window == nil {
+            return point;
+        }
         return msg![env; this convertPoint:point fromView:window]
     }
     let this_layer = env.objc.borrow::<UIViewHostObject>(this).layer;
@@ -862,7 +921,9 @@ pub const CLASSES: ClassExports = objc_classes! {
                  toView:(id)other { // UIView*
     if other == nil {
         let window: id = msg![env; this window];
-        assert!(window != nil);
+        if window == nil {
+            return point;
+        }
         return msg![env; this convertPoint:point toView:window]
     }
     let this_layer = env.objc.borrow::<UIViewHostObject>(this).layer;
@@ -873,7 +934,9 @@ pub const CLASSES: ClassExports = objc_classes! {
              fromView:(id)other { // UIView*
     if other == nil {
         let window: id = msg![env; this window];
-        assert!(window != nil);
+        if window == nil {
+            return rect;
+        }
         return msg![env; this convertRect:rect fromView:window]
     }
     let this_layer = env.objc.borrow::<UIViewHostObject>(this).layer;
@@ -884,7 +947,9 @@ pub const CLASSES: ClassExports = objc_classes! {
                toView:(id)other { // UIView*
     if other == nil {
         let window: id = msg![env; this window];
-        assert!(window != nil);
+        if window == nil {
+            return rect;
+        }
         return msg![env; this convertRect:rect toView:window]
     }
     let this_layer = env.objc.borrow::<UIViewHostObject>(this).layer;
@@ -958,6 +1023,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     release(env, animation_id);
     release(env, delegate);
     env.objc.dealloc_object(this, &mut env.mem)
+}
+
+- (())_touchHLE_nothingToAnimate {
+    () = msg![env; this animationDidStart:nil];
+    () = msg![env; this animationDidStop:nil finished:true];
 }
 
 // CAAnimationDelegate protocol implementation

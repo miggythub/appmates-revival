@@ -33,6 +33,8 @@ pub struct UILabelHostObject {
     text_alignment: UITextAlignment,
     line_break_mode: UILineBreakMode,
     number_of_lines: NSInteger,
+    adjusts: bool,
+    min_size: CGFloat,
 }
 impl_HostObject_with_superclass!(UILabelHostObject);
 impl Default for UILabelHostObject {
@@ -45,6 +47,8 @@ impl Default for UILabelHostObject {
             text_alignment: UITextAlignmentLeft,
             line_break_mode: UILineBreakModeTailTruncation,
             number_of_lines: 1,
+            adjusts: false,
+            min_size: 0.0,
         }
     }
 }
@@ -65,6 +69,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     // TODO: Decode other property values from the coder
     () = msg![env; this setFont:nil];
+    () = msg![env; this setUserInteractionEnabled:false];
 
     let key_ns_string = get_static_str(env, "UIText");
     let text: id = msg![env; coder decodeObjectForKey:key_ns_string];
@@ -88,6 +93,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     // Built-in views don't have user-controlled opaqueness.
     () = msg_super![env; this setOpaque:false];
+    () = msg![env; this setUserInteractionEnabled:false];
     this
 }
 
@@ -99,6 +105,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     () = msg![env; this setBackgroundColor:nil];
     // Built-in views don't have user-controlled opaqueness.
     () = msg_super![env; this setOpaque:false];
+    () = msg![env; this setUserInteractionEnabled:false];
     this
 }
 
@@ -111,6 +118,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         text_alignment: _,
         line_break_mode: _,
         number_of_lines: _,
+        ..
     } = env.objc.borrow(this);
     release(env, text);
     release(env, font);
@@ -124,7 +132,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow::<UILabelHostObject>(this).text
 }
 - (())setText:(id)new_text { // NSString*
-    let new_text: id = msg![env; new_text copy];
+    let mut new_text: id = msg![env; new_text copy];
+    if new_text != nil && crate::gles::gles2::use_es2() {
+        let t = crate::frameworks::foundation::ns_string::to_rust_string(env, new_text);
+        if let Some(t) = crate::cheats::title(&t) {
+            release(env, new_text);
+            new_text = crate::frameworks::foundation::ns_string::get_static_str(env, t);
+        }
+    }
     let old_text = std::mem::replace(
         &mut env.objc.borrow_mut::<UILabelHostObject>(this).text,
         new_text
@@ -157,14 +172,15 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (bool)adjustsFontSizeToFitWidth {
-    false // default value
+    env.objc.borrow::<UILabelHostObject>(this).adjusts
 }
 - (())setAdjustsFontSizeToFitWidth:(bool)adjusts {
-    assert!(!adjusts); // TODO
+    env.objc.borrow_mut::<UILabelHostObject>(this).adjusts = adjusts;
+    () = msg![env; this setNeedsDisplay];
 }
 
 - (())setMinimumFontSize:(CGFloat)size {
-    todo_objc_setter!(this, size);
+    env.objc.borrow_mut::<UILabelHostObject>(this).min_size = size;
 }
 
 - (id)textColor {
@@ -208,6 +224,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     todo_objc_setter!(this, value);
 }
 
+- (id)shadowColor { nil }
 - (())setOpaque:(bool)_opaque {
     // Built-in views don't have user-controlled opaqueness.
 }
@@ -255,7 +272,13 @@ pub const CLASSES: ClassExports = objc_classes! {
         text_alignment,
         line_break_mode,
         number_of_lines,
+        adjusts,
+        min_size,
     } = env.objc.borrow_mut(this);
+    let mut font = font;
+    if text == nil {
+        return;
+    }
 
     let (r, g, b, a) = ui_color::get_rgba(&env.objc, text_color);
     CGContextSetRGBFillColor(env, context, r, g, b, a);
@@ -263,6 +286,28 @@ pub const CLASSES: ClassExports = objc_classes! {
     // TODO: handle line counts other than 0 and 1 properly. 0 = unlimited
     // (note the log message in setNumberOfLines:)
     let single_line = number_of_lines == 1;
+
+    if adjusts {
+        // Shrink the text until it fits.
+        for _ in 0..40 {
+            let size: CGFloat = msg![env; font pointSize];
+            let need: CGSize = if single_line {
+                msg![env; text sizeWithFont:font]
+            } else {
+                let tall = CGSize { width: bounds.size.width, height: 10000.0 };
+                msg![env; text sizeWithFont:font constrainedToSize:tall lineBreakMode:line_break_mode]
+            };
+            let over = if single_line {
+                need.width > bounds.size.width
+            } else {
+                need.height > bounds.size.height
+            };
+            if !over || size <= min_size.max(6.0) {
+                break;
+            }
+            font = msg![env; font fontWithSize:((size - 1.0).max(1.0))];
+        }
+    }
 
     let calculated_size: CGSize = if single_line {
         msg![env; text sizeWithFont:font]

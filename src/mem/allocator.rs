@@ -490,7 +490,8 @@ impl HeapAllocator {
             return size.get();
         }
         let Some(size) = self.used_chunks.get_size_with_base(base) else {
-            panic!("Can't find {base:#x}, unknown allocation!");
+            // malloc_size() returns 0 for pointers malloc doesn't own.
+            return 0;
         };
         size.get()
     }

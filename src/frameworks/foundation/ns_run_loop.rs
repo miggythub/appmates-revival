@@ -294,6 +294,34 @@ pub(super) fn cancel_perform_requests(
         .selector_objects = new_selector_objects;
 }
 
+/// On a real device sound is mixed on a thread of its own, here the main run
+/// loop does it. An app that waits in a loop for the sound system (FMOD does
+/// that when a sound is thrown away while still being opened) would then wait
+/// forever. So while the main loop is held up, sleeping threads do the mixing.
+pub fn keep_audio_going(env: &mut Environment) {
+    if crate::environment::watchdog::since_beat() < 60 || env.is_app_picker {
+        return;
+    }
+    if env.current_thread != 0 {
+        let sp = env.cpu.regs()[crate::cpu::Cpu::SP];
+        let room = env.threads[env.current_thread]
+            .stack
+            .as_ref()
+            .map_or(0, |s| sp.saturating_sub(*s.start()));
+        if room < 24 * 1024 {
+            return;
+        }
+    }
+    let run_loop = env.threads[0].framework_state.foundation.ns_run_loop.run_loop;
+    if run_loop == nil {
+        return;
+    }
+    let units = env.objc.borrow::<NSRunLoopHostObject>(run_loop).audio_units.clone();
+    for unit in units {
+        env.guarded("audio unit", |env| render_audio_unit(env, unit));
+    }
+}
+
 /// Run the run loop for just a single iteration. This is a special mode just
 /// for the app picker, since we don't have `runMode:beforeDate:` yet.
 /// (TODO: implement those to replace this.)
@@ -347,11 +375,37 @@ pub fn run_run_loop(
 
         // We want to process those only on the main run loop
         if is_main_run_loop {
-            let next_due = uikit::handle_events(env);
+            crate::environment::watchdog::beat();
+            crate::environment::watchdog::stage(1);
+            env.guarded("main queue", crate::libc::extra::drain_main_queue);
+            crate::environment::watchdog::stage(2);
+            let next_due = env.guarded("events", uikit::handle_events).flatten();
             limit_sleep_time(&mut sleep_until, next_due);
 
-            let next_due = core_animation::recomposite_if_necessary(env, false);
+            crate::environment::watchdog::stage(3);
+            let next_due = env
+                .guarded("drawing", |env| core_animation::recomposite_if_necessary(env, false))
+                .flatten();
             limit_sleep_time(&mut sleep_until, next_due);
+
+            crate::environment::watchdog::stage(4);
+            // Keep progress safe even if the app is killed later on.
+            static LAST_SAVE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+            let due = {
+                let mut last = LAST_SAVE.lock().unwrap_or_else(|e| e.into_inner());
+                let t = last.get_or_insert_with(Instant::now);
+                let due = t.elapsed().as_secs() >= 15;
+                if due {
+                    *t = Instant::now();
+                }
+                due
+            };
+            if due && !env.is_app_picker {
+                env.guarded("saving", |env| {
+                    let defaults: id = crate::objc::msg_class![env; NSUserDefaults standardUserDefaults];
+                    let _: bool = msg![env; defaults synchronize];
+                });
+            }
         }
 
         assert!(timers_tmp.is_empty());
@@ -362,6 +416,9 @@ pub fn run_run_loop(
             retain(env, *timer);
         }
 
+        if is_main_run_loop {
+            crate::environment::watchdog::stage(5);
+        }
         for timer in timers_tmp.drain(..) {
             let next_due = ns_timer::handle_timer(env, timer);
             limit_sleep_time(&mut sleep_until, next_due);
@@ -379,8 +436,11 @@ pub fn run_run_loop(
                 .audio_queues,
         );
 
+        if is_main_run_loop {
+            crate::environment::watchdog::stage(6);
+        }
         for audio_queue in audio_queues_tmp.drain(..) {
-            handle_audio_queue(env, audio_queue);
+            env.guarded("audio queue", |env| handle_audio_queue(env, audio_queue));
         }
 
         // TODO: not clear if audio units should be processed in the run loop
@@ -388,10 +448,25 @@ pub fn run_run_loop(
         audio_units_tmp
             .extend_from_slice(&env.objc.borrow::<NSRunLoopHostObject>(run_loop).audio_units);
 
+        if is_main_run_loop {
+            crate::environment::watchdog::stage(7);
+        }
         for audio_unit in audio_units_tmp.drain(..) {
-            render_audio_unit(env, audio_unit);
+            env.guarded("audio unit", |env| render_audio_unit(env, audio_unit));
         }
 
+        if is_main_run_loop {
+            crate::environment::watchdog::stage(8);
+        }
+        // Only run what was already waiting. Whatever gets added meanwhile has
+        // its turn next time round, or a selector that keeps requesting itself
+        // would never let the app do anything else.
+        let pass_start = Instant::now();
+        let mut turns = env
+            .objc
+            .borrow::<NSRunLoopHostObject>(run_loop)
+            .selector_objects
+            .len();
         loop {
             let selector_objects = &mut env
                 .objc
@@ -400,11 +475,12 @@ pub fn run_run_loop(
             let to_run = selector_objects
                 .iter()
                 .enumerate()
-                .find(|(_, oss)| oss.due_by.is_none_or(|due_by| Instant::now() >= due_by))
+                .find(|(_, oss)| turns > 0 && oss.due_by.is_none_or(|due_by| pass_start >= due_by))
                 .map(|(index, _)| index);
 
             match to_run {
                 Some(index) => {
+                    turns -= 1;
                     // TODO: remove() is linear here
                     let ObjectSelectorSource {
                         target,
@@ -415,12 +491,13 @@ pub fn run_run_loop(
                     } = selector_objects.remove(index).unwrap();
                     log_dbg!("Running object selector request {target:?} {:?} {argument:?} on run loop {run_loop:?}", selector.as_str(env.mem.as_mut()));
 
-                    if selector.as_str(&env.mem).ends_with(':') {
-                        () = msg_send(env, (target, selector, argument));
-                    } else {
-                        assert!(argument.is_null());
-                        () = msg_send(env, (target, selector));
-                    }
+                    env.guarded("selector", |env| {
+                        if selector.as_str(&env.mem).ends_with(':') {
+                            () = msg_send(env, (target, selector, argument));
+                        } else {
+                            () = msg_send(env, (target, selector));
+                        }
+                    });
 
                     release(env, target);
                     release(env, argument);
@@ -439,7 +516,10 @@ pub fn run_run_loop(
         }
 
         if is_main_run_loop {
-            media_player::handle_players(env);
+            crate::environment::watchdog::stage(9);
+        }
+        if is_main_run_loop {
+            env.guarded("players", media_player::handle_players);
         }
 
         // Unfortunately, touchHLE has to poll for certain things repeatedly;
@@ -456,6 +536,9 @@ pub fn run_run_loop(
         // The compromise used here is that we will wait for a 60th of a second,
         // or until the next scheduled event, whichever is sooner. iPhone OS
         // apps can't do more than 60fps so this should be fine.
+        if is_main_run_loop {
+            crate::environment::watchdog::stage(10);
+        }
         let limit = Duration::from_millis(1000 / 60);
         env.sleep(sleep_until.map_or(limit, |i| i.duration_since(Instant::now()).min(limit)));
 

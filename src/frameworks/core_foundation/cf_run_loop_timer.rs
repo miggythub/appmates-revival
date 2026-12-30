@@ -47,13 +47,19 @@ fn CFRunLoopTimerCreate(
     context_ptr: MutPtr<CFRunLoopTimerContext>,
 ) -> CFRunLoopTimerRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    assert_eq!(flags, 0);
-    assert_eq!(order, 0);
+    if flags != 0 {
+        log!("Unsupported or unexpected value ({}:{}): flags is not 0", file!(), line!());
+    }
+    if order != 0 {
+        log!("Unsupported or unexpected value ({}:{}): order is not 0", file!(), line!());
+    }
 
     let info: MutVoidPtr = if !context_ptr.is_null() {
         let context = env.mem.read(context_ptr);
         let version = context.version;
-        assert_eq!(version, 0);
+        if version != 0 {
+            log!("Unsupported or unexpected value ({}:{}): version is not 0", file!(), line!());
+        }
 
         // TODO: handle non-NULL callbacks
         let retain_callback = context.release_callback;

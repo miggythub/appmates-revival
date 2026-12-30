@@ -94,7 +94,9 @@ fn malloc_create_zone(
     start_size: GuestUSize,
     flags: u32,
 ) -> MutPtr<malloc_zone_t> {
-    assert_eq!(flags, 0);
+    if flags != 0 {
+        log!("Unsupported or unexpected value ({}:{}): flags is not 0", file!(), line!());
+    }
     let zone_data = malloc_zone_t::new(env);
     let zone = env.mem.alloc_and_write(zone_data);
     let heap = env.mem.create_heap(start_size);

@@ -136,9 +136,15 @@ impl CGAffineTransform {
         Matrix::<3>::translate_2d(x, y).try_into().unwrap()
     }
     pub fn concat(self, other: Self) -> Self {
-        Matrix::<3>::multiply(&self.into(), &other.into())
-            .try_into()
-            .unwrap()
+        let (s, o) = (self, other);
+        CGAffineTransform {
+            a: s.a * o.a + s.b * o.c,
+            b: s.a * o.b + s.b * o.d,
+            c: s.c * o.a + s.d * o.c,
+            d: s.c * o.b + s.d * o.d,
+            tx: s.tx * o.a + s.ty * o.c + o.tx,
+            ty: s.tx * o.b + s.ty * o.d + o.ty,
+        }
     }
     pub fn rotate(self, angle: CGFloat) -> Self {
         Self::make_rotation(angle).concat(self)

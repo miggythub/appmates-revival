@@ -8,6 +8,20 @@ use crate::frameworks::foundation::ns_string;
 use crate::objc::{autorelease, id};
 use crate::Environment;
 
+#[derive(Copy, Clone, Debug)]
+pub struct UIEdgeInsets(pub [f32; 4]);
+impl crate::abi::GuestArg for UIEdgeInsets {
+    const REG_COUNT: usize = 4;
+    fn from_regs(regs: &[u32]) -> Self {
+        UIEdgeInsets([0, 1, 2, 3].map(|i| f32::from_bits(regs[i])))
+    }
+    fn to_regs(self, regs: &mut [u32]) {
+        for i in 0..4 {
+            regs[i] = self.0[i].to_bits();
+        }
+    }
+}
+
 // Apple's documentation says all of these return zeroes if the input is not
 // well-formed.
 pub fn CGPointFromString(env: &mut Environment, string: id) -> CGPoint {

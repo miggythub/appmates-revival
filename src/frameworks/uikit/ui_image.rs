@@ -55,6 +55,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.alloc_object(this, host_object, &mut env.mem)
 }
 
++ (id)imageWithCGImage:(CGImageRef)cg_image scale:(CGFloat)_s orientation:(NSInteger)_o {
+    msg![env; this imageWithCGImage:cg_image]
+}
 + (id)imageWithCGImage:(CGImageRef)cg_image {
     let new: id = msg![env; this alloc];
     let new: id = msg![env; new initWithCGImage:cg_image];

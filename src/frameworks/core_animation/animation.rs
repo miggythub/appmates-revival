@@ -26,6 +26,7 @@ use crate::frameworks::core_animation::ca_layer::remove_anonymous_animation;
 use crate::frameworks::core_animation::{ca_layer::CALayerHostObject, CACurrentMediaTime};
 use crate::frameworks::core_foundation::time::CFTimeInterval;
 use crate::frameworks::core_graphics::cg_color::CGColorHostObject;
+use crate::frameworks::core_graphics::cg_affine_transform::CGAffineTransform;
 use crate::frameworks::foundation::ns_string::{from_rust_string, to_rust_string};
 use crate::objc::{id, msg, nil, release, retain};
 use crate::Environment;
@@ -153,6 +154,28 @@ impl State {
             // Only these properties are animatable
             // TODO: Implement for all properties
             match &*key_path {
+                "affineTransform" => {
+                    let old = presentation.affine_transform;
+                    let from: CGAffineTransform = if from_value == nil {
+                        old
+                    } else {
+                        msg![env; from_value CGAffineTransformValue]
+                    };
+                    let to: CGAffineTransform = if to_value == nil {
+                        old
+                    } else {
+                        msg![env; to_value CGAffineTransformValue]
+                    };
+                    let mix = |a: f32, b: f32| a + (b - a) * interpolation_amount;
+                    presentation.affine_transform = CGAffineTransform {
+                        a: mix(from.a, to.a),
+                        b: mix(from.b, to.b),
+                        c: mix(from.c, to.c),
+                        d: mix(from.d, to.d),
+                        tx: mix(from.tx, to.tx),
+                        ty: mix(from.ty, to.ty),
+                    };
+                }
                 "anchorPoint" => {
                     let from_value =
                         id_as_option(from_value).map(|obj| msg![env; obj CGPointValue]);
@@ -171,10 +194,18 @@ impl State {
                         .map(|obj| *env.objc.borrow::<CGColorHostObject>(obj));
                     let to_value = id_as_option(to_value)
                         .map(|obj| *env.objc.borrow::<CGColorHostObject>(obj));
-                    let by_value = id_as_option(by_value)
-                        .map(|obj| *env.objc.borrow::<CGColorHostObject>(obj));
+                    // Fading from (or to) "no colour" is the same as fading
+                    // from a fully see-through version of the other colour.
+                    let Some(other) = to_value.or(from_value).or(presentation.background_color)
+                    else {
+                        continue;
+                    };
+                    let clear = CGColorHostObject { a: 0.0, ..other };
+                    let from_value = from_value.or(presentation.background_color).or(Some(clear));
+                    let to_value = to_value.or(Some(clear));
+                    let by_value = None;
                     let (from_value, by_value) = get_from_and_by_values(
-                        presentation.background_color,
+                        presentation.background_color.or(Some(clear)),
                         from_value,
                         to_value,
                         by_value,
@@ -249,7 +280,9 @@ impl State {
                     );
                     presentation.position = from_value + by_value * interpolation_amount;
                 }
-                _ => panic!("Attempted to animate on key {}", key_path),
+                _ => {
+                    log!("TODO: animating {} is not supported", key_path);
+                }
             }
         }
 

@@ -323,6 +323,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 + (id)stringWithString:(id)string { // NSString*
+    // Copying an immutable string gives back the same string.
+    let ns_string = env.objc.get_known_class("NSString", &mut env.mem);
+    let mutable = env.objc.get_known_class("NSMutableString", &mut env.mem);
+    if this == ns_string && string != nil {
+        let class = ObjC::read_isa(string, &env.mem);
+        if !env.objc.class_is_subclass_of(class, mutable) {
+            retain(env, string);
+            return autorelease(env, string);
+        }
+    }
     let new: id = msg![env; this alloc];
     let new: id = msg![env; new initWithString:string];
     autorelease(env, new)
@@ -832,7 +842,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let total_size: GuestUSize = bytes_size + null_size;
     let c_string: MutPtr<u8> = env.mem.alloc(total_size).cast();
     _ = env.mem.bytes_at_mut(c_string, bytes_size).write(&bytes).unwrap();
-    assert_eq!(env.mem.read(c_string + total_size - 1), b'\0');
+    env.mem.bytes_at_mut(c_string + bytes_size, null_size).fill(0);
     // NSData will handle releasing the string (it is autoreleased)
     let _: id = msg_class![env; NSData dataWithBytesNoCopy:(c_string.cast_void())
                                                     length:total_size];

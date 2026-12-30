@@ -100,6 +100,9 @@ fn AudioSessionGetProperty(
 
     let state = &env.framework_state.audio_toolbox.audio_session;
     match in_ID {
+        k if !KNOWN.contains(&k) => {
+            env.mem.write(out_data.cast(), 0u32);
+        }
         kAudioSessionProperty_OtherAudioIsPlaying => {
             let value: u32 = 0;
             env.mem.write(out_data.cast(), value);
@@ -150,7 +153,10 @@ fn AudioSessionSetProperty(
         kAudioSessionProperty_AudioCategory => guest_size_of::<u32>(),
         kAudioSessionProperty_PreferredHardwareIOBufferDuration => guest_size_of::<f32>(),
         kAudioSessionProperty_PreferredHardwareSampleRate => guest_size_of::<f64>(),
-        _ => unimplemented!("Unimplemented property ID: {}", debug_fourcc(in_ID)),
+        _ => {
+            log!("Unimplemented set of property ID: {}", debug_fourcc(in_ID));
+            in_data_size
+        }
     };
     if in_data_size != required_size {
         log!("Warning: AudioSessionSetProperty() failed");
@@ -230,9 +236,20 @@ fn get_audio_session_property_size(in_ID: AudioSessionPropertyID) -> GuestUSize 
         kAudioSessionProperty_CurrentHardwareOutputNumberChannels => guest_size_of::<u32>(),
         kAudioSessionProperty_CurrentHardwareOutputVolume => guest_size_of::<f32>(),
         kAudioSessionProperty_CurrentHardwareIOBufferDuration => guest_size_of::<f32>(),
-        _ => unimplemented!("Unimplemented property ID: {}", debug_fourcc(in_ID)),
+        _ => {
+            log!("Unimplemented property ID: {}", debug_fourcc(in_ID));
+            4
+        }
     }
 }
+const KNOWN: &[AudioSessionPropertyID] = &[
+    kAudioSessionProperty_OtherAudioIsPlaying,
+    kAudioSessionProperty_AudioCategory,
+    kAudioSessionProperty_CurrentHardwareSampleRate,
+    kAudioSessionProperty_CurrentHardwareOutputNumberChannels,
+    kAudioSessionProperty_CurrentHardwareOutputVolume,
+    kAudioSessionProperty_CurrentHardwareIOBufferDuration,
+];
 
 pub const FUNCTIONS: FunctionExports = &[
     export_c_func!(AudioSessionInitialize(_, _, _, _)),

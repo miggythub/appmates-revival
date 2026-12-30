@@ -48,6 +48,7 @@ fn get_standard_color(
 
 struct UIColorHostObject {
     cg_color: CGColorRef,
+    pattern: id,
 }
 impl HostObject for UIColorHostObject {}
 
@@ -60,6 +61,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)allocWithZone:(NSZonePtr)_zone {
     let host_object = Box::new(UIColorHostObject {
         cg_color: nil,
+        pattern: nil,
     });
     env.objc.alloc_object(this, host_object, &mut env.mem)
 }
@@ -79,6 +81,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     autorelease(env, new)
 }
 
++ (id)colorWithPatternImage:(id)image {
+    let new: id = msg![env; this alloc];
+    let new: id = msg![env; new initWithPatternImage:image];
+    autorelease(env, new)
+}
 + (id)colorWithWhite:(CGFloat)w alpha:(CGFloat)a {
     let new: id = msg![env; this alloc];
     let new: id = msg![env; new initWithWhite:w alpha:a];
@@ -108,6 +115,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)yellowColor   { get_standard_color(env, _cmd, 1.0, 1.0, 0.0, 1.0) }
 
 // TODO: more initializers, set methods, more accessors
+
+- (id)initWithPatternImage:(id)image {
+    let new: id = msg![env; this initWithWhite:(1.0f32) alpha:(0.0f32)];
+    crate::objc::retain(env, image);
+    env.objc.borrow_mut::<UIColorHostObject>(new).pattern = image;
+    new
+}
+- (id)copyWithZone:(NSZonePtr)_z {
+    crate::objc::retain(env, this)
+}
 
 - (id)initWithCGColor:(CGColorRef)cg_color {
     CGColorRetain(env, cg_color);
@@ -211,6 +228,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let color = env.objc.borrow_mut::<UIColorHostObject>(this).cg_color;
     CGColorRelease(env, color);
+    let p = env.objc.borrow::<UIColorHostObject>(this).pattern;
+    crate::objc::release(env, p);
 
     env.objc.dealloc_object(this, &mut env.mem)
 }
@@ -236,6 +255,7 @@ pub const CLASSES: ClassExports = objc_classes! {
 + (id)allocWithZone:(NSZonePtr)_zone {
     let host_object = Box::new(UIColorHostObject {
         cg_color: nil,
+        pattern: nil,
     });
     env.objc.alloc_static_object(this, host_object, &mut env.mem)
 }
@@ -253,4 +273,30 @@ pub const CLASSES: ClassExports = objc_classes! {
 pub fn get_rgba(objc: &ObjC, ui_color: id) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
     let color = objc.borrow::<UIColorHostObject>(ui_color).cg_color;
     cg_color::to_rgba(objc, color)
+}
+
+/// The pattern image (`UIImage*`) of a color, or nil.
+pub fn pattern_of(env: &mut Environment, color: id) -> id {
+    if color == nil {
+        return nil;
+    }
+    env.objc.borrow::<UIColorHostObject>(color).pattern
+}
+/// Repeat a `UIImage*` over an area; returns an owned `CGImageRef`.
+pub fn tile(env: &mut Environment, image: id, w: u32, h: u32) -> id {
+    use crate::frameworks::core_graphics::cg_image;
+    let cg: id = msg![env; image CGImage];
+    let img = cg_image::borrow_image(&env.objc, cg);
+    let (iw, ih) = img.dimensions();
+    let (w, h) = (if w == 0 { iw } else { w }, if h == 0 { ih } else { h });
+    let src = img.pixels();
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let s = (((y % ih) * iw + x % iw) * 4) as usize;
+            let d = ((y * w + x) * 4) as usize;
+            out[d..d + 4].copy_from_slice(&src[s..s + 4]);
+        }
+    }
+    cg_image::from_image(env, crate::image::Image::from_pixel_vec(out, (w, h)))
 }

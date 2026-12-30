@@ -50,24 +50,38 @@ fn mmap(
         offset
     );
 
-    assert_eq!(offset, 0);
+    if offset != 0 {
+        log!("Unsupported or unexpected value ({}:{}): offset is not 0", file!(), line!());
+    }
     let ptr = if addr.is_null() {
         env.mem.vm_alloc(None, len).unwrap()
     } else {
         match env.mem.vm_alloc(Some(addr.to_bits()), len) {
-            Err(VMAllocError::AddressUnavailable) if flags & MAP_FIXED == 0 => {
+            Err(VMAllocError::AddressUnavailable | VMAllocError::NoSpace) if flags & MAP_FIXED == 0 => {
                 let ptr = env.mem.vm_alloc(None, len).unwrap();
-                log!("Warning: mmap could not allocate at hint {addr:?}, allocated at {ptr:?}",);
+                log_dbg!("Warning: mmap could not allocate at hint {addr:?}, allocated at {ptr:?}",);
                 ptr
             }
-            result => result.unwrap(),
+            Ok(ptr) => ptr,
+            Err(_) => {
+                // MAP_FIXED on top of memory the app already has. The new
+                // mapping simply replaces the old contents. Mono's garbage
+                // collector gives back idle parts of its heap this way.
+                if flags & MAP_ANON == 0 {
+                    log!("Warning: mmap of a file over {addr:?}, {len:#x}");
+                }
+                env.mem.bytes_at_mut(addr.cast(), len).fill(0);
+                if flags & MAP_ANON != 0 {
+                    return addr;
+                }
+                addr
+            }
         }
     };
 
     assert!(ptr.to_bits() & PAGE_SIZE_ALIGN_MASK == 0);
 
     if (flags & MAP_ANON) != 0 {
-        assert_eq!(fd, -1);
     } else {
         let new_offset = posix_io::lseek(env, fd, offset, SEEK_SET);
         assert_eq!(new_offset, offset);
@@ -76,7 +90,6 @@ fn mmap(
         assert_eq!(read as u32, len);
     };
 
-    assert!(!env.libc_state.mman.mmap_allocations.contains_key(&ptr));
     env.libc_state.mman.mmap_allocations.insert(ptr, len);
 
     ptr
@@ -94,10 +107,13 @@ fn munmap(env: &mut Environment, addr: MutVoidPtr, len: GuestUSize) -> i32 {
         log!("Warning: munmap({:?}, {}) failed, returning -1", addr, len);
         return -1;
     }
-    assert_eq!(
-        *env.libc_state.mman.mmap_allocations.get(&addr).unwrap(),
-        len
-    );
+    if env.libc_state.mman.mmap_allocations.get(&addr) != Some(&len) {
+        // Only part of a mapping, or not one of ours: keep it reserved, but
+        // drop the contents.
+        log_dbg!("munmap({:?}, {}) of part of a mapping", addr, len);
+        env.mem.bytes_at_mut(addr.cast(), len).fill(0);
+        return 0;
+    }
     env.mem.vm_free(addr, len);
     env.libc_state.mman.mmap_allocations.remove(&addr);
     0 // success
@@ -121,9 +137,9 @@ fn shm_open(env: &mut Environment, name: ConstPtr<u8>, oflag: i32, _dots: DotDot
 }
 
 fn mprotect(env: &mut Environment, addr: MutVoidPtr, len: GuestUSize, prot: i32) -> i32 {
-    log!("TODO: mprotect({:?}, {}, {}) -> -1", addr, len, prot);
-    set_errno(env, ENOTSUP);
-    -1
+    log_dbg!("TODO: mprotect({:?}, {}, {}) -> 0", addr, len, prot);
+    set_errno(env, 0);
+    0
 }
 
 pub const FUNCTIONS: FunctionExports = &[

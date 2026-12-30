@@ -248,6 +248,21 @@ pub const CLASSES: ClassExports = objc_classes! {
     true
 }
 
+- (())enumerateObjectsUsingBlock:(crate::mem::MutVoidPtr)block {
+    let count: NSUInteger = msg![env; this count];
+    let stop: MutPtr<u32> = env.mem.alloc_and_write(0u32);
+    let block = crate::libc::extra::_Block_copy(env, block);
+    for i in 0..count {
+        let obj: id = msg![env; this objectAtIndex:i];
+        crate::libc::extra::call_block3(env, block, obj.to_bits(), i, stop.to_bits());
+        if env.mem.read(stop) & 0xff != 0 {
+            break;
+        }
+    }
+    crate::libc::extra::_Block_release(env, block);
+    env.mem.free(stop.cast());
+}
+
 @end
 
 // NSMutableArray is an abstract class. A subclass must provide everything
@@ -682,7 +697,7 @@ pub const CLASSES: ClassExports = objc_classes! {
         }
     }
     // TODO: runtime here is O(n^2), it could be O(n) instead
-    for i in to_remove {
+    for i in to_remove.into_iter().rev() {
         () = msg![env; this removeObjectAtIndex:i];
     }
 }

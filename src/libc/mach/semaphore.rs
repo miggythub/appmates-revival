@@ -31,11 +31,15 @@ fn semaphore_create(
     value: i32,
 ) -> kern_return_t {
     assert_eq!(task, MACH_TASK_SELF);
-    assert_eq!(policy, 0);
+    if policy != 0 {
+        log!("Unsupported or unexpected value ({}:{}): policy is not 0", file!(), line!());
+    }
 
     let open_semaphore: semaphore_t = env.mem.alloc_and_write(0);
     let res = sem_init(env, open_semaphore, 0, value.try_into().unwrap());
-    assert_eq!(res, 0);
+    if res != 0 {
+        log!("Unsupported or unexpected value ({}:{}): res is not 0", file!(), line!());
+    }
 
     env.mem.write(semaphore, open_semaphore);
     let result = KERN_SUCCESS;

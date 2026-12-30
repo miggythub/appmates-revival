@@ -33,6 +33,7 @@ pub struct State {
     /// The most recent window which received `makeKeyAndVisible` message.
     /// Non-retaining!
     pub key_window: Option<id>,
+    pub root_vcs: std::collections::HashMap<id, id>,
 }
 
 pub const CLASSES: ClassExports = objc_classes! {
@@ -224,6 +225,28 @@ pub const CLASSES: ClassExports = objc_classes! {
             log_dbg!("New view frame after re-applying old view frame: {view_frame:?}");
         }
     }
+}
+
+- (())setRootViewController:(id)vc {
+    let old = env.framework_state.uikit.ui_view.ui_window.root_vcs.insert(this, vc);
+    crate::objc::retain(env, vc);
+    if let Some(old) = old {
+        if old != nil && old != vc {
+            let v: id = msg![env; old view];
+            () = msg![env; v removeFromSuperview];
+        }
+        crate::objc::release(env, old);
+    }
+    if vc != nil {
+        let v: id = msg![env; vc view];
+        let sv: id = msg![env; v superview];
+        if v != nil && sv != this {
+            () = msg![env; this addSubview:v];
+        }
+    }
+}
+- (id)rootViewController {
+    env.framework_state.uikit.ui_view.ui_window.root_vcs.get(&this).copied().unwrap_or(nil)
 }
 
 - (CGPoint)convertPoint:(CGPoint)point

@@ -603,7 +603,7 @@ fn vprintf(env: &mut Environment, format: ConstPtr<u8>, arg: VaList) -> i32 {
     res.len().try_into().unwrap()
 }
 
-fn vsnprintf(
+pub fn vsnprintf(
     env: &mut Environment,
     dest: MutPtr<u8>,
     n: GuestUSize,
@@ -971,7 +971,9 @@ where
                 }
             }
             b'f' | b'g' => {
-                assert_eq!(max_width, 0); // TODO
+                if max_width != 0 {
+                    log!("Unsupported or unexpected value ({}:{}): max_width is not 0", file!(), line!());
+                }
                 let res = atof_inner_generic(env, &getc_fn, &ungetc_fn, subject, src_char_idx);
                 let val = match res {
                     Ok((val, len)) => {

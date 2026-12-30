@@ -228,13 +228,10 @@ pub fn pthread_create(
 }
 
 fn pthread_equal(env: &mut Environment, thread1: pthread_t, thread2: pthread_t) -> i32 {
-    if State::get(env).threads.get(&thread1).unwrap().thread_id
-        == State::get(env).threads.get(&thread2).unwrap().thread_id
-    {
-        1
-    } else {
-        0
-    }
+    let id = |env: &mut Environment, t: pthread_t| State::get(env).threads.get(&t).map(|t| t.thread_id);
+    let (id1, id2) = (id(env, thread1), id(env, thread2));
+    // Either might be gone already.
+    (thread1 == thread2 || (id1.is_some() && id1 == id2)) as i32
 }
 
 pub fn pthread_self(env: &mut Environment) -> pthread_t {

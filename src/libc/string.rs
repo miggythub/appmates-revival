@@ -193,6 +193,7 @@ pub(crate) fn strncpy(
     src: ConstPtr<u8>,
     size: GuestUSize,
 ) -> MutPtr<u8> {
+
     GenericChar::<u8>::strncpy(env, dest, src, size, GuestUSize::MAX)
 }
 fn __strncpy_chk(

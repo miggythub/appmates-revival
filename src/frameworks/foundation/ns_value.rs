@@ -16,11 +16,12 @@ use crate::frameworks::core_foundation::cf_number::{
 use crate::frameworks::core_graphics::{CGPoint, CGRect, CGSize};
 use crate::frameworks::foundation::ns_keyed_archiver::get_value_to_encode_for_current_key;
 use crate::frameworks::foundation::NSInteger;
-use crate::mem::{ConstVoidPtr, MutVoidPtr};
+use crate::mem::{ConstPtr, ConstVoidPtr, MutVoidPtr};
 use crate::objc::{
     autorelease, id, msg, msg_class, nil, objc_classes, release, retain, Class, ClassExports,
     HostObject, NSZonePtr,
 };
+use crate::frameworks::core_graphics::cg_affine_transform::CGAffineTransform;
 use crate::Environment;
 use std::cmp::Ordering;
 
@@ -29,6 +30,7 @@ pub(super) enum NSValueHostObject {
     CGPoint(CGPoint),
     CGSize(CGSize),
     CGRect(CGRect),
+    CGAffineTransform(CGAffineTransform),
 }
 impl HostObject for NSValueHostObject {}
 
@@ -129,6 +131,20 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_object = Box::new(NSValueHostObject::CGRect(value));
     let new = env.objc.alloc_object(this, host_object, &mut env.mem);
     autorelease(env, new)
+}
+
++ (id)valueWithCGAffineTransform:(CGAffineTransform)value {
+    let host_object = Box::new(NSValueHostObject::CGAffineTransform(value));
+    let new = env.objc.alloc_object(this, host_object, &mut env.mem);
+    autorelease(env, new)
+}
+
+- (CGAffineTransform)CGAffineTransformValue {
+    let host_object = env.objc.borrow::<NSValueHostObject>(this);
+    match host_object {
+        NSValueHostObject::CGAffineTransform(t) => *t,
+        _ => unimplemented!()
+    }
 }
 
 - (CGPoint)CGPointValue {
@@ -306,7 +322,10 @@ pub const CLASSES: ClassExports = objc_classes! {
         NSNumberHostObject::Int(i) => ("NS.intval", plist::Value::Integer((*i).into())),
         NSNumberHostObject::Double(d) => ("NS.dblval", plist::Value::Real(*d)),
         NSNumberHostObject::Bool(b) => ("NS.boolval", plist::Value::Boolean(*b)),
-        _ => unimplemented!("{:?}", host_object)
+        NSNumberHostObject::Float(d) => ("NS.dblval", plist::Value::Real(*d as f64)),
+        NSNumberHostObject::LongLong(i) => ("NS.intval", plist::Value::Integer((*i).into())),
+        NSNumberHostObject::UnsignedInt(i) => ("NS.intval", plist::Value::Integer((*i).into())),
+        other => ("NS.intval", plist::Value::Integer((other.as_i128() as i64).into())),
     };
 
     let scope = get_value_to_encode_for_current_key(env, coder);
@@ -378,6 +397,23 @@ pub const CLASSES: ClassExports = objc_classes! {
     this
 }
 
+- (ConstPtr<u8>)objCType {
+    let c = match env.objc.borrow::<NSNumberHostObject>(this) {
+        NSNumberHostObject::Bool(_) | NSNumberHostObject::Char(_) => b'c',
+        NSNumberHostObject::UnsignedLongLong(_) => b'Q',
+        NSNumberHostObject::UnsignedInt(_) => b'I',
+        NSNumberHostObject::Int(_) => b'i',
+        NSNumberHostObject::LongLong(_) => b'q',
+        NSNumberHostObject::Float(_) => b'f',
+        NSNumberHostObject::Double(_) => b'd',
+        NSNumberHostObject::Short(_) => b's',
+        NSNumberHostObject::UnsignedShort(_) => b'S',
+    };
+    thread_local! {
+        static NAMES: std::cell::RefCell<std::collections::HashMap<u8, ConstPtr<u8>>> = Default::default();
+    }
+    NAMES.with_borrow_mut(|n| *n.entry(c).or_insert_with(|| env.mem.alloc_and_write_cstr(&[c]).cast_const()))
+}
 - (bool)boolValue {
     env.objc.borrow::<NSNumberHostObject>(this).as_bool()
 }

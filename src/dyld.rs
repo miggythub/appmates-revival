@@ -232,7 +232,15 @@ pub struct Dyld {
     thread_exit_routine: Option<GuestFunction>,
     constants_to_link_later: Vec<(MutPtr<ConstVoidPtr>, &'static HostConstant)>,
     non_lazy_host_functions: HashMap<&'static str, GuestFunction>,
+    /// Data symbols that are not implemented: (name, guest address of cell)
+    pub stub_cells: Vec<(String, u32)>,
 }
+
+/// Stand-in for functions that are not implemented: does nothing, returns 0.
+fn stub_zero(_env: &mut Environment) -> u32 {
+    0
+}
+static STUB_ZERO: fn(&mut Environment) -> u32 = stub_zero;
 
 impl Dyld {
     /// We reserve this SVC ID for invoking the lazy linker.
@@ -260,6 +268,7 @@ impl Dyld {
             return_to_host_routine: None,
             thread_exit_routine: None,
             constants_to_link_later: Vec::new(),
+            stub_cells: Vec::new(),
             non_lazy_host_functions: HashMap::new(),
         }
     }
@@ -532,7 +541,7 @@ impl Dyld {
         // Collecting unhandled relocations for the same symbol onto one line
         // makes the log output much less spammy.
         for (name, addrs) in unhandled_relocations {
-            log!(
+            log_dbg!(
                 "Warning: unhandled external relocation {:?} in {:?} at {}",
                 name,
                 bin.name,
@@ -593,7 +602,16 @@ impl Dyld {
                 continue;
             }
 
-            log!(
+            if symbol != "dyld_stub_binder" {
+                // Point at zeroed memory so that reads give NULL/0.
+                let cell: MutPtr<u32> = mem.alloc(64).cast();
+                for k in 0..16 {
+                    mem.write(cell + k, 0u32);
+                }
+                mem.write(ptr_ptr, cell.cast_const().cast());
+                self.stub_cells.push((symbol.to_string(), cell.to_bits()));
+            }
+            log_dbg!(
                 "Warning: unhandled non-lazy symbol {:?} at {:?} in \"{}\"",
                 symbol,
                 ptr_ptr,
@@ -625,6 +643,20 @@ impl Dyld {
                 HostConstant::Custom(f) => f(env),
             };
             env.mem.write(symbol_ptr_ptr, symbol_ptr.cast());
+        }
+        for (name, cell) in env.dyld.stub_cells.clone() {
+            let is_string = ["_NS", "_UI", "_MP", "_AV", "_AD", "_GK", "_SK", "_kSec", "_kCA", "_kCN", "_kCV", "_kCFError"]
+                .iter()
+                .any(|p| name.starts_with(p))
+                && !["_UIBackgroundTaskInvalid", "_UIScrollViewDecelerationRateNormal"]
+                    .contains(&name.as_str());
+            if is_string {
+                let leaked: &'static str = Box::leak(name[1..].to_string().into_boxed_str());
+                let string_ptr = ns_string::get_static_str(env, leaked);
+                env.mem.write(Ptr::from_bits(cell), string_ptr);
+            } else {
+                log!("STUBDATA {}", name);
+            }
         }
     }
 
@@ -760,7 +792,18 @@ impl Dyld {
             return None;
         }
 
-        if let Some(&(symbol, f)) = search_host_dylibs(|dylib| dylib.function_exports, symbol) {
+        let in_guest = bins.iter().any(|b| b.exported_symbols.contains_key(symbol));
+        let found: Option<(&'static str, HostFunction)> =
+            search_host_dylibs(|dylib| dylib.function_exports, symbol).copied();
+        let found = found.or_else(|| {
+            if in_guest {
+                return None;
+            }
+            log!("STUBFN {}", symbol);
+            let name: &'static str = Box::leak(symbol.to_string().into_boxed_str());
+            Some((name, &STUB_ZERO as HostFunction))
+        });
+        if let Some((symbol, f)) = found {
             // Allocate an SVC ID for this host function
             let idx: u32 = self.linked_host_functions.len().try_into().unwrap();
             let mut svc = idx + Self::SVC_LINKED_FUNCTIONS_BASE;

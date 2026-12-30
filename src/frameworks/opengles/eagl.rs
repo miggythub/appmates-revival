@@ -9,6 +9,7 @@ use crate::dyld::{ConstantExports, HostConstant};
 use crate::frameworks::core_animation::ca_eagl_layer::{
     find_fullscreen_eagl_layer, get_pixels_vec_for_presenting, present_pixels,
 };
+use crate::frameworks::core_animation::ca_layer::CALayerHostObject;
 use crate::frameworks::core_graphics::{CGRect, CGSize};
 use crate::frameworks::foundation::ns_string::get_static_str;
 use crate::frameworks::foundation::NSUInteger;
@@ -110,6 +111,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)initWithAPI:(EAGLRenderingAPI)api sharegroup:(id)group {
+    if crate::gles::gles2::use_es2() {
+        return msg![env; this initWithAPI:api];
+    }
     if api != kEAGLRenderingAPIOpenGLES1 {
         log!(
             "TODO: App requested EAGL initWithAPI:{} sharegroup:{:?}, returning nil as we only support API 1 for now",
@@ -152,6 +156,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (id)initWithAPI:(EAGLRenderingAPI)api {
+    if crate::gles::gles2::use_es2() {
+        // Everything shares objects with the compositor's context.
+        let window = env.window.as_mut().unwrap();
+        drop(window.make_internal_gl_ctx_current());
+        window.set_share_with_current_context(true);
+        let ctx = create_gles1_ctx(env);
+        env.window.as_mut().unwrap().set_share_with_current_context(false);
+        env.objc.borrow_mut::<EAGLContextHostObject>(this).gles_ctx = Some(ctx);
+        return this;
+    }
     if api != kEAGLRenderingAPIOpenGLES1 {
         log!(
             "TODO: App requested EAGL initWithAPI:{}, returning nil as we only support API 1 for now",
@@ -174,7 +188,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 }
 
 - (EAGLRenderingAPI)API {
-    // TODO: support later API versions
+    if crate::gles::gles2::use_es2() {
+        return kEAGLRenderingAPIOpenGLES2;
+    }
     kEAGLRenderingAPIOpenGLES1
 }
 
@@ -277,6 +293,14 @@ pub const CLASSES: ClassExports = objc_classes! {
             .count_frame(format_args!("EAGLContext {this:?}"));
     }
 
+    if crate::gles::gles2::use_es2() {
+        present_es2(env, this);
+        if let Some(sleep_for) = sleep_for {
+            env.sleep(sleep_for);
+        }
+        return true;
+    }
+
     let fullscreen_layer = find_fullscreen_eagl_layer(env);
 
     // Unclear from documentation if this method requires the context to be
@@ -363,6 +387,70 @@ pub const CLASSES: ClassExports = objc_classes! {
 @end
 
 };
+
+/// Copy the finished frame into a texture that the compositor can draw.
+fn present_es2(env: &mut Environment, this: id) {
+    use crate::gles::gles2::gles20 as gl;
+    let skip = crate::gles::gles2::skip_frame();
+    crate::gles::gles2::FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if skip {
+        return;
+    }
+    let window = env.window.as_mut().unwrap();
+    let gles = super::sync_context(
+        &mut env.framework_state.opengles,
+        &mut env.objc,
+        window,
+        env.current_thread,
+    );
+    let mut rb = 0;
+    unsafe { gl::GetIntegerv(gl::RENDERBUFFER_BINDING, &mut rb) };
+    drop(gles);
+    let host = env.objc.borrow::<EAGLContextHostObject>(this);
+    let Some(&drawable) = host.renderbuffer_drawable_bindings.borrow().get(&(rb as GLuint)) else {
+        return;
+    };
+    let old_tex = env.objc.borrow::<CALayerHostObject>(drawable).shared_texture;
+    let new_tex = unsafe {
+        let (mut fb, mut tex2d, mut w, mut h) = (0, 0, 0, 0);
+        gl::GetIntegerv(gl::FRAMEBUFFER_BINDING, &mut fb);
+        gl::GetIntegerv(gl::TEXTURE_BINDING_2D, &mut tex2d);
+        gl::GetRenderbufferParameteriv(gl::RENDERBUFFER, gl::RENDERBUFFER_WIDTH, &mut w);
+        gl::GetRenderbufferParameteriv(gl::RENDERBUFFER, gl::RENDERBUFFER_HEIGHT, &mut h);
+        let mut src = 0;
+        gl::GenFramebuffers(1, &mut src);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, src);
+        gl::FramebufferRenderbuffer(gl::FRAMEBUFFER, gl::COLOR_ATTACHMENT0, gl::RENDERBUFFER, rb as _);
+        let tex = if let Some(t) = old_tex {
+            gl::BindTexture(gl::TEXTURE_2D, t);
+            gl::CopyTexSubImage2D(gl::TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+            t
+        } else {
+            let mut t = 0;
+            gl::GenTextures(1, &mut t);
+            gl::BindTexture(gl::TEXTURE_2D, t);
+            let mut alpha = 0;
+            gl::GetRenderbufferParameteriv(gl::RENDERBUFFER, gl::RENDERBUFFER_ALPHA_SIZE, &mut alpha);
+            let fmt = if alpha > 0 { gl::RGBA } else { gl::RGB };
+            gl::CopyTexImage2D(gl::TEXTURE_2D, 0, fmt, 0, 0, w, h, 0);
+            for (k, v) in [
+                (gl::TEXTURE_MIN_FILTER, gl::LINEAR),
+                (gl::TEXTURE_MAG_FILTER, gl::LINEAR),
+                (gl::TEXTURE_WRAP_S, gl::CLAMP_TO_EDGE),
+                (gl::TEXTURE_WRAP_T, gl::CLAMP_TO_EDGE),
+            ] {
+                gl::TexParameteri(gl::TEXTURE_2D, k, v as _);
+            }
+            t
+        };
+        gl::DeleteFramebuffers(1, &src);
+        gl::BindFramebuffer(gl::FRAMEBUFFER, fb as _);
+        gl::BindTexture(gl::TEXTURE_2D, tex2d as _);
+        gl::Flush();
+        tex
+    };
+    env.objc.borrow_mut::<CALayerHostObject>(drawable).shared_texture = Some(new_tex);
+}
 
 /// Implement framerate limiting.
 ///

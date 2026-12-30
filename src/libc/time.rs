@@ -159,6 +159,13 @@ const fn calc_month_to_day(leap_year: bool) -> [i32; 12] {
     }
     table
 }
+impl tm {
+    /// year, month (from 1), day, hour, minute, second, weekday (from 1)
+    pub fn parts(self) -> [i32; 7] {
+        let t = self;
+        [t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, t.tm_wday + 1]
+    }
+}
 pub fn timestamp_to_calendar_date(timestamp: time_t) -> tm {
     let seconds_since_unix_epoch: i32 = timestamp;
 

@@ -41,6 +41,29 @@ pub const CLASSES: ClassExports = objc_classes! {
     this
 }
 
+- (id)initWithCoder:(id)coder {
+    let key = crate::frameworks::foundation::ns_string::get_static_str(env, "UIViewControllers");
+    let vcs: id = msg![env; coder decodeObjectForKey:key];
+    let count: NSUInteger = msg![env; vcs count];
+    for i in 0..count {
+        let vc: id = msg![env; vcs objectAtIndex:i];
+        retain(env, vc);
+        env.objc.borrow_mut::<UINavigationControllerHostObject>(this).navigation_stack.push(vc);
+    }
+    this
+}
+- (())loadView {
+    () = crate::objc::msg_super![env; this loadView];
+    let top: id = msg![env; this topViewController];
+    if top != nil {
+        let self_view: id = msg![env; this view];
+        let v: id = msg![env; top view];
+        () = msg![env; top viewWillAppear:false];
+        () = msg![env; self_view addSubview:v];
+        () = msg![env; top viewDidAppear:false];
+    }
+}
+
 // weak/non-retaining
 - (())setDelegate:(id)delegate { // something implementing UINavigationControllerDelegate
     log_dbg!("[(UINavigationController*){:?} setDelegate:{:?}]", this, delegate);

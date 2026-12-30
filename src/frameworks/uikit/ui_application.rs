@@ -289,6 +289,9 @@ pub(super) fn UIApplicationMain(
         };
         let ui_application: id = msg![env; principal_class new];
 
+        if env.bundle.status_bar_hidden() {
+            env.framework_state.uikit.ui_application.status_bar_hidden = true;
+        }
         let device_family = env.options.device_family;
         if let Some(main_nib_filename) = env.bundle.main_nib_filename(device_family) {
             let ns_main_nib_filename = from_rust_string(env, main_nib_filename.to_string());
@@ -466,6 +469,13 @@ pub(super) fn exit(env: &mut Environment) {
         let _: () = msg![env; pool drain];
     };
 
+    // Saved so far, in case what follows goes wrong.
+    if !env.is_app_picker {
+        let user_defaults: id = msg_class![env; NSUserDefaults standardUserDefaults];
+        let _: bool = msg![env; user_defaults synchronize];
+    }
+    crate::environment::watchdog::exiting();
+
     {
         let pool: id = msg_class![env; NSAutoreleasePool new];
         let delegate: id = msg![env; ui_application delegate];
@@ -479,10 +489,16 @@ pub(super) fn exit(env: &mut Environment) {
         let notif_name = get_static_str(env, UIApplicationWillTerminateNotification);
         () = msg![env; center postNotificationName:notif_name object:ui_application userInfo:nil];
 
+        // The app has just had its chance to store things, so write them down.
+        if !env.is_app_picker {
+            let user_defaults: id = msg_class![env; NSUserDefaults standardUserDefaults];
+            let _: bool = msg![env; user_defaults synchronize];
+        }
+
         let _: () = msg![env; pool drain];
     };
 
-    std::process::exit(0);
+    crate::environment::watchdog::leave(0);
 }
 
 /// App life-cycle notifications

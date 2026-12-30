@@ -121,7 +121,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     if options != nil {
         let options_count: NSUInteger = msg![env; options count];
         // TODO: support options
-        assert_eq!(options_count, 0);
+        if options_count != 0 {
+            log!("Unsupported or unexpected value ({}:{}): options_count is not 0", file!(), line!());
+        }
     }
 
     let nib : id = msg_class![env; UINib nibWithNibName:name bundle:this];

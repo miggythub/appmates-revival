@@ -99,7 +99,30 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 
     // FIXME: this should parse the URL
-    assert!(!to_rust_string(env, url).starts_with("file:")); // TODO
+    let s = to_rust_string(env, url).to_string();
+    if let Some(rest) = s.strip_prefix("file:") {
+        let rest = rest.strip_prefix("//").unwrap_or(rest);
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        let b = rest.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            let hex = if b[i] == b'%' && i + 2 < b.len() {
+                std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok())
+            } else {
+                None
+            };
+            if let Some(h) = hex {
+                out.push(h);
+                i += 3;
+            } else {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+        let path = from_rust_string(env, String::from_utf8_lossy(&out).into_owned());
+        return msg![env; this initFileURLWithPath:path];
+    }
     let url: id = msg![env; url copy];
     *env.objc.borrow_mut(this) = NSURLHostObject::OtherURL { ns_string: url };
     this

@@ -65,6 +65,7 @@
 
 pub mod gles1_native;
 pub mod gles1_on_gl2;
+pub mod gles2;
 mod gles_generic;
 pub mod present;
 mod util;
@@ -137,6 +138,9 @@ pub fn create_gles1_ctx_no_parent_stack(
     options: &crate::options::Options,
 ) -> Box<dyn GLESContext> {
     assert!(window.on_main_stack());
+    if gles2::use_es2() {
+        return Box::new(gles2::GLES2Context::create(window).expect("Couldn't create OpenGL ES 2.0 context"));
+    }
     log!("Creating an OpenGL ES 1.1 context:");
     let list = if let Some(ref preference) = options.gles1_implementation {
         std::slice::from_ref(preference)

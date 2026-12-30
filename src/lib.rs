@@ -30,6 +30,7 @@ mod log;
 mod abi;
 mod audio;
 mod bundle;
+mod cheats;
 mod cpu;
 mod debug;
 mod dyld;
@@ -88,7 +89,13 @@ pub extern "C" fn SDL_main(
     }));
 
     // Empty args: brings up app picker.
-    match main([String::new()].into_iter()) {
+    let app = paths::user_data_base_path().join("CarsAppMates.app");
+    let args = if app.is_dir() {
+        vec![String::new(), app.to_str().unwrap().to_string()]
+    } else {
+        vec![String::new()]
+    };
+    match main(args.into_iter()) {
         Ok(_) => echo!("touchHLE finished"),
         Err(e) => echo!("touchHLE errored: {e:?}"),
     }

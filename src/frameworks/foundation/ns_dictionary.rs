@@ -368,6 +368,8 @@ fn all_keys_common(env: &mut Environment, this: id) -> id {
     autorelease(env, res)
 }
 
+static KEYLOG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
 pub const CLASSES: ClassExports = objc_classes! {
 
 (env, this, _cmd);
@@ -476,6 +478,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     let key_str = to_rust_string(env, key);
     // TODO: strip '@' and call super
     assert!(!key_str.starts_with('@'));
+    if crate::gles::gles2::use_es2() {
+        if std::env::var_os("TOUCHHLE_DUMP").is_some() {
+            log!("SAVEKEY {}", key_str);
+        }
+        if let Some(v) = crate::cheats::save_value(&key_str) {
+            return crate::frameworks::foundation::ns_string::get_static_str(env, v);
+        }
+    }
     msg![env; this objectForKey:key]
 }
 
@@ -801,6 +811,16 @@ pub const CLASSES: ClassExports = objc_classes! {
     assert_ne!(object, nil);
     // TODO: raise NSInvalidArgumentException
     assert_ne!(key, nil);
+    if *KEYLOG.get_or_init(|| std::env::var_os("TOUCHHLE_KEYS").is_some()) {
+        let c = env.objc.get_known_class("NSString", &mut env.mem);
+        let a: bool = msg![env; key isKindOfClass:c];
+        let b: bool = msg![env; object isKindOfClass:c];
+        if a && b {
+            let k = to_rust_string(env, key).to_string();
+            let v = to_rust_string(env, object).to_string();
+            log!("KEY {:?} {} = {:.80}", this, k, v);
+        }
+    }
     let mut host_obj: DictionaryHostObject = std::mem::take(env.objc.borrow_mut(this));
     host_obj.insert(env, key, object, /* copy_key: */ true);
     *env.objc.borrow_mut(this) = host_obj;

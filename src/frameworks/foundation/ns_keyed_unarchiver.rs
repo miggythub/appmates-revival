@@ -97,8 +97,11 @@ pub const CLASSES: ClassExports = objc_classes! {
     assert!(host_obj.current_key.is_none());
     assert!(host_obj.plist.is_empty());
 
-    let plist = Value::from_reader(Cursor::new(slice)).unwrap();
-    let plist = plist.into_dictionary().unwrap();
+    let plist = Value::from_reader(Cursor::new(slice)).ok().and_then(|p| p.into_dictionary());
+    let Some(plist) = plist else {
+        log!("NSKeyedUnarchiver: data is not a valid archive, returning nil");
+        return nil;
+    };
     assert!(plist["$version"].as_unsigned_integer() == Some(100000));
     assert!(plist["$archiver"].as_string() == Some("NSKeyedArchiver"));
 

@@ -35,7 +35,9 @@ pub fn vm_allocate(
 ) -> kern_return_t {
     assert_eq!(target_task, MACH_TASK_SELF);
     // TODO: support more flags, this list is not complete
-    assert_eq!(flags & !VM_FLAGS_ANYWHERE, 0);
+    if flags & !VM_FLAGS_ANYWHERE != 0 {
+        log!("Unsupported or unexpected value ({}:{}): flags & !VM_FLAGS_ANYWHERE is not 0", file!(), line!());
+    }
 
     let address = (flags & VM_FLAGS_ANYWHERE == 0).then(|| env.mem.read(address_ptr));
 

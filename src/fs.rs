@@ -952,6 +952,19 @@ impl Fs {
 
     /// Like [std::fs::write] but for the guest filesystem.
     pub fn write<P: AsRef<GuestPath>>(&mut self, path: P, data: &[u8]) -> Result<(), FsError> {
+        // Swap an existing file in one go, so being killed halfway through
+        // never leaves a damaged save behind.
+        if let Some(FsNode::File {
+            location: FileLocation::Path(host_path),
+            writeable: true,
+        }) = self.lookup_node(path.as_ref())
+        {
+            let mut temp = host_path.clone().into_os_string();
+            temp.push(".part");
+            if std::fs::write(&temp, data).is_ok() && std::fs::rename(&temp, host_path).is_ok() {
+                return Ok(());
+            }
+        }
         let mut options = GuestOpenOptions::new();
         options.write().create().truncate();
         self.open_with_options(path, options)?

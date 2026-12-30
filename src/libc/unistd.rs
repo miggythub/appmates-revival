@@ -38,6 +38,7 @@ fn usleep(env: &mut Environment, useconds: useconds_t) -> i32 {
     // TODO: handle errno properly
     set_errno(env, 0);
 
+    crate::frameworks::foundation::ns_run_loop::keep_audio_going(env);
     env.sleep(Duration::from_micros(useconds.into()));
     0 // success
 }

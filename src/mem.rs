@@ -534,6 +534,9 @@ impl Mem {
         heap: Option<&mut HeapAllocator>,
         size: GuestUSize,
     ) -> MutVoidPtr {
+        let checking = heap.is_none() && heap_check() && size <= HeapAllocator::HEAP_ALLOCATION_THRESHOLD - 32;
+        let asked = size;
+        let size = if checking { size.next_multiple_of(4) + 16 } else { size };
         let (vm, heap) = self.allocators_mut(heap);
         let alloc = match heap.alloc(vm, size) {
             None => {
@@ -546,6 +549,15 @@ impl Mem {
         if !self.zero_memory_on_free && alloc.size.get() <= HeapAllocator::HEAP_ALLOCATION_THRESHOLD
         {
             self.bytes_at_mut(ptr.cast(), size).fill(0);
+        }
+        if alloc.size.get() <= HeapAllocator::HEAP_ALLOCATION_THRESHOLD {
+            // Don't trust freed memory to have been left alone.
+            self.bytes_at_mut(ptr.cast(), size).fill(0);
+        }
+        if checking {
+            let pad = size - asked;
+            self.bytes_at_mut(ptr.cast::<u8>() + asked, pad).fill(0xAB);
+            CHECK.with_borrow_mut(|c| c.0.insert(alloc.base, (asked, pad)));
         }
         log_dbg!("Allocated {:?} ({:#x} bytes)", ptr, size);
         ptr
@@ -598,6 +610,30 @@ impl Mem {
         ptr
     }
 
+    /// Debugging aid: look at every allocation and recently freed block.
+    pub fn heap_scan(&mut self, note: &str) {
+        if !heap_check() { return; }
+        let bad: Vec<String> = CHECK.with_borrow(|c| {
+            let mut v = Vec::new();
+            for (&base, &(n, pad)) in &c.0 {
+                let t = self.bytes_at(ConstPtr::<u8>::from_bits(base + n), pad);
+                if t.iter().any(|&b| b != 0xAB) {
+                    v.push(format!("overrun {base:#x} size {n:#x} tail {t:x?} head {:x?}", self.bytes_at(ConstPtr::<u8>::from_bits(base), n.min(32))));
+                }
+            }
+            for &(base, n) in &c.1 {
+                let b = self.bytes_at(ConstPtr::<u8>::from_bits(base), n);
+                if let Some(i) = b.iter().position(|&b| b != 0xDD) {
+                    v.push(format!("after free {base:#x} size {n:#x} at {i:#x}: {:x?}", &b[i..(i + 64).min(b.len())]));
+                }
+            }
+            v
+        });
+        for b in bad {
+            if SEEN.with_borrow_mut(|s| s.insert(b.clone())) { echo!("HEAPSCAN {note} {b}"); }
+        }
+    }
+
     /// Get size of allocation at `ptr` in the default heap.
     pub fn malloc_size(&mut self, ptr: ConstVoidPtr) -> GuestUSize {
         self.malloc_size_in_heap(None, ptr)
@@ -609,6 +645,11 @@ impl Mem {
         heap: Option<&mut HeapAllocator>,
         ptr: ConstVoidPtr,
     ) -> GuestUSize {
+        if heap_check() {
+            if let Some((n, _)) = CHECK.with_borrow(|c| c.0.get(&ptr.to_bits()).copied()) {
+                return n;
+            }
+        }
         let (_, heap) = self.allocators_mut(heap);
         heap.find_allocated_size(ptr.to_bits())
     }
@@ -648,6 +689,27 @@ impl Mem {
 
     /// Free an allocation made with one of the `alloc` methods in `heap`.
     pub fn free_in_heap(&mut self, heap: Option<&mut HeapAllocator>, ptr: MutVoidPtr) {
+        let mut ptr = ptr;
+        if heap.is_none() && heap_check() {
+            if let Some((asked, pad)) = CHECK.with_borrow_mut(|c| c.0.remove(&ptr.to_bits())) {
+                let tail = self.bytes_at(ptr.cast::<u8>().cast_const() + asked, pad).to_vec();
+                if tail.iter().any(|&b| b != 0xAB) {
+                    let head = self.bytes_at(ptr.cast::<u8>().cast_const(), asked.min(48)).to_vec();
+                    echo!("HEAPCHK overrun of {:?} size {:#x}: tail {:x?} head {:x?}", ptr, asked, tail, head);
+                }
+                self.bytes_at_mut(ptr.cast(), asked).fill(0xDD);
+                let out = CHECK.with_borrow_mut(|c| {
+                    c.1.push_back((ptr.to_bits(), asked));
+                    if c.1.len() > 20000 { c.1.pop_front() } else { None }
+                });
+                let Some((old, n)) = out else { return };
+                let b = self.bytes_at(ConstPtr::<u8>::from_bits(old), n);
+                if let Some(i) = b.iter().position(|&b| b != 0xDD) {
+                    echo!("HEAPCHK write after free {:#x} size {:#x} at {:#x}: {:x?}", old, n, i, &b[i..(i + 48).min(b.len())]);
+                }
+                ptr = Ptr::from_bits(old);
+            }
+        }
         let (vm, heap) = self.allocators_mut(heap);
         let size = heap.free(vm, ptr.to_bits());
 
@@ -743,4 +805,14 @@ impl Mem {
 
         (vm, heap)
     }
+}
+
+thread_local! {
+    static SEEN: std::cell::RefCell<std::collections::HashSet<String>> = Default::default();
+    static CHECK: std::cell::RefCell<(std::collections::HashMap<u32, (u32, u32)>, std::collections::VecDeque<(u32, u32)>)> = Default::default();
+}
+/// Debugging aid: look for writes outside or after an allocation.
+fn heap_check() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("TOUCHHLE_HEAP_CHECK").is_some())
 }

@@ -177,6 +177,8 @@ pub enum BatteryState {
 pub enum GLVersion {
     /// OpenGL ES 1.1
     GLES11,
+    /// OpenGL ES 2.0
+    GLES20,
     /// OpenGL 2.1 compatibility profile
     GL21Compat,
 }
@@ -276,7 +278,11 @@ impl Window {
             // It's important to set context version BEFORE window creation
             // ref. https://wiki.libsdl.org/SDL2/SDL_GLattr
             let attr = video_ctx.gl_attr();
-            attr.set_context_version(1, 1);
+            if crate::gles::gles2::use_es2() {
+                attr.set_context_version(2, 0);
+            } else {
+                attr.set_context_version(1, 1);
+            }
             attr.set_context_profile(sdl2::video::GLProfile::GLES);
 
             // Disable blocking of event loop when app is paused.
@@ -335,7 +341,6 @@ impl Window {
             // Sanity check
             let gl_attr = video_ctx.gl_attr();
             debug_assert_eq!(gl_attr.context_profile(), sdl2::video::GLProfile::GLES);
-            debug_assert_eq!(gl_attr.context_version(), (1, 1));
         }
 
         if let Some(icon) = icon {
@@ -427,6 +432,32 @@ impl Window {
     /// was called too recently.
     pub fn poll_for_events(&mut self, options: &Options) {
         assert!(self.on_main_stack);
+        // Testing aid: scripted multi-touch ("down 1 100 200;move 1 110 200").
+        static TESTING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if *TESTING.get_or_init(|| std::env::var_os("TOUCHHLE_DUMP").is_some()) {
+            if let Ok(s) = std::fs::read_to_string("/tmp/thle_touch") {
+                let _ = std::fs::remove_file("/tmp/thle_touch");
+                let mut maps: Vec<(String, HashMap<FingerId, Coords>)> = Vec::new();
+                for cmd in s.split(';') {
+                    let p: Vec<&str> = cmd.split_whitespace().collect();
+                    if p.len() < 4 {
+                        continue;
+                    }
+                    let v: Vec<f32> = p[1..4].iter().map(|x| x.parse().unwrap()).collect();
+                    if maps.last().is_none_or(|m| m.0 != p[0]) {
+                        maps.push((p[0].to_string(), HashMap::new()));
+                    }
+                    maps.last_mut().unwrap().1.insert(FingerId::Touch(v[0] as i64), (v[1], v[2]));
+                }
+                for (k, m) in maps {
+                    self.event_queue.push_back(match k.as_str() {
+                        "down" => Event::TouchesDown(m),
+                        "move" => Event::TouchesMove(m),
+                        _ => Event::TouchesUp(m),
+                    });
+                }
+            }
+        }
         let now = Instant::now();
         // poll roughly twice per frame to try to avoid missing frames sometimes
         if now.duration_since(self.last_polled) < Duration::from_secs_f64(1.0 / 120.0) {
@@ -1150,6 +1181,10 @@ impl Window {
         match version {
             GLVersion::GLES11 => {
                 attr.set_context_version(1, 1);
+                attr.set_context_profile(sdl2::video::GLProfile::GLES);
+            }
+            GLVersion::GLES20 => {
+                attr.set_context_version(2, 0);
                 attr.set_context_profile(sdl2::video::GLProfile::GLES);
             }
             GLVersion::GL21Compat => {

@@ -33,7 +33,7 @@ use crate::Environment;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone)]
-pub(super) struct CALayerHostObject {
+pub struct CALayerHostObject {
     /// Possibly nil, usually a UIView. This is a weak reference.
     delegate: id,
     /// Sublayers in back-to-front order. These are strong references.
@@ -49,6 +49,7 @@ pub(super) struct CALayerHostObject {
     pub(super) opacity: f32,
     pub(super) background_color: Option<CGColorHostObject>,
     pub(super) corner_radius: CGFloat,
+    pub(super) masks_to_bounds: bool,
     pub(super) needs_display: bool,
     pub(super) needs_display_on_bounds_change: bool,
     /// `CGImageRef*`
@@ -57,6 +58,8 @@ pub(super) struct CALayerHostObject {
     pub(super) drawable_properties: id,
     /// For CAEAGLLayer only (internal state for compositor)
     pub(super) presented_pixels: Option<(Vec<u8>, u32, u32)>,
+    /// Texture shared with the app's OpenGL ES 2.0 context.
+    pub(crate) shared_texture: Option<u32>,
     /// Internal, only exposed when calling `drawLayer:inContext:`
     pub(super) cg_context: Option<CGContextRef>,
     /// Internal state for compositor
@@ -127,11 +130,13 @@ pub const CLASSES: ClassExports = objc_classes! {
         opacity: 1.0,
         background_color: None, // transparency
         corner_radius: 0.0,
+        masks_to_bounds: false,
         needs_display: false,
         needs_display_on_bounds_change: false,
         contents: nil,
         drawable_properties: nil,
         presented_pixels: None,
+        shared_texture: None,
         cg_context: None,
         gles_texture: None,
         gles_texture_is_up_to_date: false,
@@ -283,7 +288,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_object = env.objc.borrow_mut::<CALayerHostObject>(this);
     let old_affine_transform = std::mem::replace(&mut host_object.affine_transform, affine_transform);
     if is_implicit_animation_enabled(env, this) && old_affine_transform != affine_transform {
-        log!("TODO: Implicit animation for affineTransform change from {old_affine_transform:?} to {affine_transform:?}");
+        let from: id = msg_class![env; NSValue valueWithCGAffineTransform:old_affine_transform];
+        let to: id = msg_class![env; NSValue valueWithCGAffineTransform:affine_transform];
+        add_default_implied_basic_animation(env, this, "affineTransform", from, to);
     }
 }
 
@@ -386,6 +393,12 @@ pub const CLASSES: ClassExports = objc_classes! {
     }
 }
 
+- (bool)masksToBounds {
+    env.objc.borrow::<CALayerHostObject>(this).masks_to_bounds
+}
+- (())setMasksToBounds:(bool)masks {
+    env.objc.borrow_mut::<CALayerHostObject>(this).masks_to_bounds = masks;
+}
 - (CGFloat)cornerRadius {
     env.objc.borrow::<CALayerHostObject>(this).corner_radius
 }
@@ -671,14 +684,16 @@ fn transform_for_conversion(env: &mut Environment, this: id, other: id) -> CGAff
 
         if this_superlayer == nil && other_superlayer == nil {
             if need_common_ancestor {
-                panic!("Layers {this:?} and {other:?} have no common ancestor!");
+                // Happens when a view under a finger has been closed. Compare
+                // them as if both were placed straight onto the screen.
+                log!("Layers {this:?} and {other:?} have no common ancestor.");
+                break (nil, this_transform, other_transform);
             } else {
                 break (nil, this_transform, other_transform);
             }
         }
     };
 
-    assert!((common_ancestor == nil) != need_common_ancestor);
     if need_common_ancestor {
         log_dbg!("{this:?} and {other:?}'s common ancestor: {common_ancestor:?}",);
     }

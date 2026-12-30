@@ -41,6 +41,9 @@ struct UIButtonContentHostObject {
 impl HostObject for UIButtonContentHostObject {}
 
 pub struct UIButtonHostObject {
+    /// top, left, bottom, right
+    image_insets: [f32; 4],
+    title_insets: [f32; 4],
     superclass: super::UIControlHostObject,
     type_: UIButtonType,
     /// `UILabel*`
@@ -62,6 +65,8 @@ impl_HostObject_with_superclass!(UIButtonHostObject);
 impl Default for UIButtonHostObject {
     fn default() -> Self {
         UIButtonHostObject {
+            image_insets: [0.0; 4],
+            title_insets: [0.0; 4],
             superclass: Default::default(),
             type_: UIButtonTypeCustom,
             title_label: nil,
@@ -89,6 +94,7 @@ fn update(env: &mut Environment, this: id) {
     let background_image_view: id = msg![env; this backgroundImageView];
     let background_image: id = msg![env; this currentBackgroundImage];
     () = msg![env; background_image_view setImage:background_image];
+    () = msg![env; this layoutSubviews];
 }
 
 fn init_common(env: &mut Environment, this: id) -> id {
@@ -221,6 +227,8 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())dealloc {
     let UIButtonHostObject {
         superclass: _,
+        image_insets: _,
+        title_insets: _,
         type_: _,
         title_label,
         image_view,
@@ -249,6 +257,14 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg_super![env; this dealloc]
 }
 
+- (())setFrame:(CGRect)frame {
+    () = msg_super![env; this setFrame:frame];
+    () = msg![env; this layoutSubviews];
+}
+- (())setBounds:(CGRect)bounds {
+    () = msg_super![env; this setBounds:bounds];
+    () = msg![env; this layoutSubviews];
+}
 - (())layoutSubviews {
     let label = env.objc.borrow_mut::<UIButtonHostObject>(this).title_label;
     let background_image_view = env.objc.borrow_mut::<UIButtonHostObject>(this).background_image_view;
@@ -256,7 +272,39 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     () = msg![env; background_image_view setFrame:bounds];
     () = msg![env; label setFrame:bounds];
-    // TODO: layout for image
+    let image_view = env.objc.borrow::<UIButtonHostObject>(this).image_view;
+    let image: id = msg![env; this currentImage];
+    if image != nil {
+        let insets = env.objc.borrow::<UIButtonHostObject>(this).image_insets;
+        let s: crate::frameworks::core_graphics::CGSize = msg![env; image size];
+        let (bw, bh) = (bounds.size.width - insets[1] - insets[3], bounds.size.height - insets[0] - insets[2]);
+        let (w, h) = (s.width.min(bw), s.height.min(bh));
+        let title: id = msg![env; this currentTitle];
+        let mut x = insets[1] + (bw - w) / 2.0;
+        if title != nil {
+            let font: id = msg![env; label font];
+            let ts: crate::frameworks::core_graphics::CGSize = msg![env; title sizeWithFont:font];
+            x = insets[1] + ((bw - w - ts.width) / 2.0).max(0.0);
+            let mut f = bounds;
+            f.origin.x = x + w;
+            f.size.width = ts.width.min(bounds.size.width - f.origin.x) + 2.0;
+            () = msg![env; label setFrame:f];
+        }
+        let f = CGRect {
+            origin: CGPoint { x, y: insets[0] + (bh - h) / 2.0 },
+            size: crate::frameworks::core_graphics::CGSize { width: w, height: h },
+        };
+        () = msg![env; image_view setFrame:f];
+    }
+    let t = env.objc.borrow::<UIButtonHostObject>(this).title_insets;
+    if t != [0.0; 4] {
+        let mut f: CGRect = msg![env; label frame];
+        f.origin.x += t[1];
+        f.origin.y += t[0];
+        f.size.width -= t[1] + t[3];
+        f.size.height -= t[0] + t[2];
+        () = msg![env; label setFrame:f];
+    }
 
 }
 
@@ -296,6 +344,16 @@ pub const CLASSES: ClassExports = objc_classes! {
 - (())setShowsTouchWhenHighlighted:(bool)shows {
     todo_objc_setter!(this, shows);
 }
+- (())setTitleEdgeInsets:(crate::frameworks::uikit::ui_geometry::UIEdgeInsets)i {
+    env.objc.borrow_mut::<UIButtonHostObject>(this).title_insets = i.0;
+    () = msg![env; this setNeedsLayout];
+}
+- (())setContentEdgeInsets:(crate::frameworks::uikit::ui_geometry::UIEdgeInsets)_i {}
+- (())setImageEdgeInsets:(crate::frameworks::uikit::ui_geometry::UIEdgeInsets)i {
+    env.objc.borrow_mut::<UIButtonHostObject>(this).image_insets = i.0;
+    () = msg![env; this setNeedsLayout];
+}
+- (())setTitleShadowColor:(id)_c forState:(UIControlState)_s {}
 - (())setFont:(id)font { // UIFont*
     let label = env.objc.borrow_mut::<UIButtonHostObject>(this).title_label;
     () = msg![env; label setFont:font];
@@ -311,7 +369,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_obj = env.objc.borrow::<UIButtonHostObject>(this);
     host_obj.titles_for_states.get(&state).or_else(|| {
         host_obj.titles_for_states.get(&UIControlStateNormal)
-    }).copied().unwrap()
+    }).copied().unwrap_or(nil)
 }
 - (())setTitle:(id)title // NSString*
       forState:(UIControlState)state {
@@ -331,7 +389,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_obj = env.objc.borrow::<UIButtonHostObject>(this);
     host_obj.background_images_for_states.get(&state).or_else(|| {
         host_obj.background_images_for_states.get(&UIControlStateNormal)
-    }).copied().unwrap()
+    }).copied().unwrap_or(nil)
 }
 - (())setBackgroundImage:(id)image forState:(UIControlState)state {
     retain(env,image);
@@ -350,7 +408,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_obj = env.objc.borrow::<UIButtonHostObject>(this);
     host_obj.title_colors_for_states.get(&state).or_else(|| {
         host_obj.title_colors_for_states.get(&UIControlStateNormal)
-    }).copied().unwrap()
+    }).copied().unwrap_or(nil)
 }
 - (())setTitleColor:(id)color // UIColor*
       forState:(UIControlState)state {
@@ -370,7 +428,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_obj = env.objc.borrow::<UIButtonHostObject>(this);
     host_obj.images_for_states.get(&state).or_else(|| {
         host_obj.images_for_states.get(&UIControlStateNormal)
-    }).copied().unwrap()
+    }).copied().unwrap_or(nil)
 }
 - (())setImage:(id)image // UIImage*
       forState:(UIControlState)state {

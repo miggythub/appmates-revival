@@ -112,7 +112,9 @@ fn CFStringCreateMutable(
     max_length: CFIndex,
 ) -> CFMutableStringRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    assert_eq!(max_length, 0);
+    if max_length != 0 {
+        log!("Unsupported or unexpected value ({}:{}): max_length is not 0", file!(), line!());
+    }
     msg_class![env; NSMutableString new]
 }
 
@@ -123,7 +125,9 @@ fn CFStringCreateMutableCopy(
     the_string: CFStringRef,
 ) -> CFMutableStringRef {
     assert!(allocator == kCFAllocatorDefault || env.mem.read(allocator).is_system_default()); // unimplemented
-    assert_eq!(max_length, 0);
+    if max_length != 0 {
+        log!("Unsupported or unexpected value ({}:{}): max_length is not 0", file!(), line!());
+    }
     msg![env; the_string mutableCopy]
 }
 
@@ -308,7 +312,9 @@ fn CFStringGetBytes(
     max_buf_len: CFIndex,
     used_buf_len: MutPtr<CFIndex>,
 ) -> CFIndex {
-    assert_eq!(loss_byte, 0);
+    if loss_byte != 0 {
+        log!("Unsupported or unexpected value ({}:{}): loss_byte is not 0", file!(), line!());
+    }
     assert!(!is_external); // TODO
 
     let range_len = range.length;

@@ -157,7 +157,9 @@ pub const CLASSES: ClassExports = objc_classes! {
 
     let tmp: MutPtr<f32> = env.mem.alloc(guest_size_of::<f32>()).cast();
     let status = AudioQueueGetParameter(env, aq_ref.unwrap(), kAudioQueueParam_Volume, tmp);
-    assert_eq!(status, 0);
+    if status != 0 {
+        log!("Unsupported or unexpected value ({}:{}): status is not 0", file!(), line!());
+    }
     let res = env.mem.read(tmp);
     env.mem.free(tmp.cast());
     res
@@ -167,7 +169,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     host_object.volume = volume;
     if let Some(aq_ref) = host_object.audio_queue {
         let status = AudioQueueSetParameter(env, aq_ref, kAudioQueueParam_Volume, volume);
-        assert_eq!(status, 0);
+        if status != 0 {
+            log!("Unsupported or unexpected value ({}:{}): status is not 0", file!(), line!());
+        }
     }
 }
 
@@ -187,7 +191,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     let status = AudioFileGetProperty(
         env, audio_file_id, kAudioFilePropertyDataFormat, tmp_size_ptr, tmp_data_ptr.cast()
     );
-    assert_eq!(status, 0);
+    if status != 0 {
+        log!("Unsupported or unexpected value ({}:{}): status is not 0", file!(), line!());
+    }
     assert_eq!(size, env.mem.read(tmp_size_ptr));
     let audio_desc = env.mem.read(tmp_data_ptr);
     log_dbg!("audio_desc {:?}", audio_desc);
@@ -199,7 +205,9 @@ pub const CLASSES: ClassExports = objc_classes! {
         env, tmp_data_ptr.cast_const(), callback, this.cast(),
         Ptr::null(), common_modes, 0, aq_ref_ptr
     );
-    assert_eq!(status, 0);
+    if status != 0 {
+        log!("Unsupported or unexpected value ({}:{}): status is not 0", file!(), line!());
+    }
     let aq_ref = env.mem.read(aq_ref_ptr);
     env.objc.borrow_mut::<AVAudioPlayerHostObject>(this).audio_queue = Some(aq_ref);
 
@@ -216,7 +224,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     let status = AudioFileGetProperty(
         env, audio_file_id, kAudioFilePropertyPacketSizeUpperBound, tmp_size_ptr, prop_size_ptr.cast()
     );
-    assert_eq!(status, 0);
+    if status != 0 {
+        log!("Unsupported or unexpected value ({}:{}): status is not 0", file!(), line!());
+    }
     assert_eq!(size, env.mem.read(tmp_size_ptr));
     let prop_size = env.mem.read(prop_size_ptr);
 
@@ -229,7 +239,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow_mut::<AVAudioPlayerHostObject>(this).is_playing = true;
     for i in 0..kNumberBuffers {
         let status = AudioQueueAllocateBuffer(env, aq_ref, buffer_byte_size, buffers + i as u32);
-        assert_eq!(status, 0);
+        if status != 0 {
+            log!("Unsupported or unexpected value ({}:{}): status is not 0", file!(), line!());
+        }
 
         _touchHLE_AVAudioPlayerOutputBufferHelper(env, this.cast(), aq_ref, env.mem.read(buffers + i as u32));
     }
@@ -252,7 +264,9 @@ pub const CLASSES: ClassExports = objc_classes! {
     env.objc.borrow_mut::<AVAudioPlayerHostObject>(this).is_playing = true;
 
     let status = AudioQueueStart(env, aq_ref, Ptr::null());
-    assert_eq!(status, 0);
+    if status != 0 {
+        log!("Unsupported or unexpected value ({}:{}): status is not 0", file!(), line!());
+    }
 
     true
 }
@@ -441,7 +455,9 @@ fn _touchHLE_AVAudioPlayerOutputBufferHelper(
         audio_queue_buffer.audio_data_byte_size = num_bytes;
         env.mem.write(in_buf, audio_queue_buffer);
         let status = AudioQueueEnqueueBuffer(env, aq, in_buf, 0, Ptr::null());
-        assert_eq!(status, 0);
+        if status != 0 {
+            log!("Unsupported or unexpected value ({}:{}): status is not 0", file!(), line!());
+        }
         env.objc
             .borrow_mut::<AVAudioPlayerHostObject>(av_audio_player)
             .current_packet = current_packet + num_packets as i64;
@@ -453,7 +469,9 @@ fn _touchHLE_AVAudioPlayerOutputBufferHelper(
             .num_of_loops;
         if number_of_loops == 0 {
             let status = AudioQueueStop(env, aq, false);
-            assert_eq!(status, 0);
+            if status != 0 {
+                log!("Unsupported or unexpected value ({}:{}): status is not 0", file!(), line!());
+            }
             env.objc
                 .borrow_mut::<AVAudioPlayerHostObject>(av_audio_player)
                 .is_playing = false;

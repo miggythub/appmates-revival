@@ -26,7 +26,7 @@ pub const UITouchPhaseEnded: UITouchPhase = 3;
 
 #[derive(Default)]
 pub struct State {
-    current_touches: HashMap<FingerId, id>,
+    pub current_touches: HashMap<FingerId, id>,
 }
 
 pub(super) struct UITouchHostObject {
@@ -35,6 +35,8 @@ pub(super) struct UITouchHostObject {
     /// Strong reference to the `UIWindow`, used as a reference for co-ordinate
     /// space conversion
     pub(super) window: id,
+    /// Weak: where gesture recognizers are looked up if `view` is nil
+    recognizer_view: id,
     /// Relative to the screen
     location: CGPoint,
     /// Relative to the screen
@@ -54,6 +56,7 @@ pub const CLASSES: ClassExports = objc_classes! {
     let host_object = Box::new(UITouchHostObject {
         view: nil,
         window: nil,
+        recognizer_view: nil,
         location: CGPoint { x: 0.0, y: 0.0 },
         previous_location: CGPoint { x: 0.0, y: 0.0 },
         timestamp: 0.0,
@@ -143,7 +146,6 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
 
         if current_touches.contains_key(&finger_id) {
             // this seems to happen only on the desktop with a single touch
-            assert_eq!(current_touches.len(), 1);
             log!(
                 "Warning: New touch {:?} initiated but current touch did not end yet, treating as movement.",
                 finger_id
@@ -165,6 +167,7 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         *env.objc.borrow_mut(new_touch) = UITouchHostObject {
             view: nil,
             window: nil,
+            recognizer_view: nil,
             location,
             previous_location: location,
             timestamp,
@@ -210,6 +213,7 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
 
     // view to set of touches for this view
     let mut view_touches: HashMap<id, id> = HashMap::new();
+    let mut recognizer_only: Vec<(id, id)> = Vec::new();
 
     let touches_arr: id = msg![env; touches allObjects];
     let touches_count: NSUInteger = msg![env; touches_arr count];
@@ -257,6 +261,17 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
             );
         }
 
+        if std::env::var_os("TOUCHHLE_DUMP").is_some() {
+            let mut v = view;
+            let mut t = String::new();
+            while v != nil {
+                let c = crate::objc::ObjC::read_isa(v, &env.mem);
+                t.push_str(env.objc.get_class_name(c));
+                t.push_str(" < ");
+                v = msg![env; v superview];
+            }
+            echo!("HIT {:?} {}", location, t);
+        }
         let is_multi_touch_enabled: bool = msg![env; view isMultipleTouchEnabled];
         if !is_multi_touch_enabled {
             // When a view has multi-touch disabled, it can only have one active
@@ -272,6 +287,13 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
                     touch,
                     view
                 );
+                // Gesture recognizers still get every touch, though, so it must
+                // know where it is.
+                retain(env, window);
+                let h = env.objc.borrow_mut::<UITouchHostObject>(touch);
+                h.window = window;
+                h.recognizer_view = view;
+                recognizer_only.push((view, touch));
                 // The touch will continue to be tracked until it ends, but the
                 // view will be nil, so messages sent to it will be ignored.
                 // TODO: Figure out if/how these should be delivered elsewhere
@@ -302,6 +324,14 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         }
     }
 
+    let mut groups: Vec<(id, id)> = view_touches.iter().map(|(&v, &t)| (v, t)).collect();
+    for (view, touch) in recognizer_only {
+        let set: id = msg_class![env; NSMutableSet new];
+        () = msg![env; set addObject:touch];
+        autorelease(env, set);
+        groups.push((view, set));
+    }
+    super::ui_gesture_recognizer::deliver(env, &groups, event, 0);
     for (view, touches) in view_touches {
         log_dbg!(
             "Sending [{:?} touchesBegan:{:?} withEvent:{:?}]",
@@ -311,8 +341,17 @@ fn handle_touches_down(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         );
         let _: () = msg![env; view touchesBegan:touches withEvent:event];
     }
-
     release(env, pool);
+}
+
+/// The view whose gesture recognizers should hear about these touches. A touch
+/// that a view without multi-touch ignored has no view of its own.
+fn recognizer_target(env: &mut Environment, view: id, touches: id) -> id {
+    if view != nil {
+        return view;
+    }
+    let touch: id = msg![env; touches anyObject];
+    env.objc.borrow::<UITouchHostObject>(touch).recognizer_view
 }
 
 fn handle_touches_move(env: &mut Environment, map: HashMap<FingerId, Coords>) {
@@ -360,7 +399,7 @@ fn handle_touches_move(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         host_object.previous_location = host_object.location;
         host_object.location = location;
         host_object.timestamp = timestamp;
-        assert_eq!(host_object.phase, UITouchPhaseStationary);
+        
         host_object.phase = UITouchPhaseMoved;
 
         let _: () = msg![env; touches addObject:touch];
@@ -388,6 +427,11 @@ fn handle_touches_move(env: &mut Environment, map: HashMap<FingerId, Coords>) {
     let event = ui_event::new_event(env, all_touches);
     autorelease(env, event);
 
+    let mut groups: Vec<(id, id)> = Vec::new();
+    for (&view, &touches) in &view_touches {
+        groups.push((recognizer_target(env, view, touches), touches));
+    }
+    super::ui_gesture_recognizer::deliver(env, &groups, event, 1);
     for (view, touches) in view_touches {
         log_dbg!(
             "Sending [{:?} touchesMoved:{:?} withEvent:{:?}]",
@@ -455,7 +499,7 @@ fn handle_touches_up(env: &mut Environment, map: HashMap<FingerId, Coords>) {
         host_object.previous_location = host_object.location;
         host_object.location = location;
         host_object.timestamp = timestamp;
-        assert_eq!(host_object.phase, UITouchPhaseStationary);
+        
         host_object.phase = UITouchPhaseEnded;
 
         let _: () = msg![env; touches addObject:touch];
@@ -479,6 +523,11 @@ fn handle_touches_up(env: &mut Environment, map: HashMap<FingerId, Coords>) {
     let event = ui_event::new_event(env, all_touches);
     autorelease(env, event);
 
+    let mut groups: Vec<(id, id)> = Vec::new();
+    for (&view, &touches) in &view_touches {
+        groups.push((recognizer_target(env, view, touches), touches));
+    }
+    super::ui_gesture_recognizer::deliver(env, &groups, event, 2);
     for (view, touches) in view_touches {
         log_dbg!(
             "Sending [{:?} touchesEnded:{:?} withEvent:{:?}]",

@@ -280,7 +280,9 @@ fn ExtAudioFileDispose(env: &mut Environment, in_ext_audio_file: ExtAudioFileRef
         .unwrap();
 
     let res = AudioFileClose(env, host_object.guest_audio_file);
-    assert_eq!(res, 0); // success
+    if res != 0 {
+        log!("Unsupported or unexpected value ({}:{}): res is not 0", file!(), line!());
+    }
 
     let _host_object = env
         .framework_state

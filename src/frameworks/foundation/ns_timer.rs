@@ -256,7 +256,9 @@ pub(super) fn handle_timer(env: &mut Environment, timer: id) -> Option<Instant> 
     let pool: id = msg_class![env; NSAutoreleasePool new];
 
     // Signature should be `- (void)timerDidFire:(NSTimer *)which`.
-    let _: () = msg_send(env, (target, selector, timer));
+    env.guarded("timer", |env| {
+        let _: () = msg_send(env, (target, selector, timer));
+    });
 
     env.objc
         .borrow_mut::<NSTimerHostObject>(timer)

@@ -64,6 +64,10 @@ pub const CLASSES: ClassExports = objc_classes! {
     msg![env; main_bundle objectForInfoDictionaryKey:name_key]
 }
 
+- (u32)processorCount { 2 }
+- (u32)activeProcessorCount { 2 }
+- (u64)physicalMemory { 512 * 1024 * 1024 }
+
 @end
 
 };

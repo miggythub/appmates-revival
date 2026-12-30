@@ -849,7 +849,9 @@ fn recvfrom(
     let type_ = State::get(env).sockets.get(&socket).unwrap().type_;
     assert!(type_ == SOCK_STREAM || type_ == SOCK_DGRAM);
 
-    assert_eq!(flags, 0); // TODO
+    if flags != 0 {
+        log!("Unsupported or unexpected value ({}:{}): flags is not 0", file!(), line!());
+    }
 
     let (num_bytes_read, addr) = match type_ {
         SOCK_DGRAM => {
@@ -941,7 +943,9 @@ fn send(
     let type_ = State::get(env).sockets.get(&socket).unwrap().type_;
     assert!(type_ == SOCK_STREAM);
 
-    assert_eq!(flags, 0); // TODO
+    if flags != 0 {
+        log!("Unsupported or unexpected value ({}:{}): flags is not 0", file!(), line!());
+    }
 
     let num_bytes_written = match type_ {
         SOCK_STREAM => {
@@ -993,7 +997,9 @@ fn sendto(
     let type_ = State::get(env).sockets.get(&socket).unwrap().type_;
     assert!(type_ == SOCK_DGRAM);
 
-    assert_eq!(flags, 0); // TODO
+    if flags != 0 {
+        log!("Unsupported or unexpected value ({}:{}): flags is not 0", file!(), line!());
+    }
 
     assert_eq!(dest_address_len, guest_size_of::<sockaddr>());
     let sockaddr_val = env.mem.read(dest_address);

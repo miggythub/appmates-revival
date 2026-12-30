@@ -122,7 +122,9 @@ fn CGDataProviderCreateSequential(
 ) -> CGDataProviderRef {
     let callbacks = env.mem.read(callbacks);
     let version = callbacks.version;
-    assert_eq!(version, 0);
+    if version != 0 {
+        log!("Unsupported or unexpected value ({}:{}): version is not 0", file!(), line!());
+    }
 
     // TODO: use rewind callback
     let get_bytes_callback = callbacks.get_bytes;
